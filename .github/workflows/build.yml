@@ -41,17 +41,6 @@ ultimateKeyAlias=${KEY_ALIAS}
 ultimateKeyPassword=${KEY_PASSWORD}
 EOF
           fi
-          mkdir -p "$HOME/.gradle"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/.gradle/ultimate-debug.jks"
-            cat <<PROPS > "$HOME/.gradle/gradle.properties"
-ultimateStoreFile=$HOME/.gradle/ultimate-debug.jks
-ultimateStorePassword=$KEYSTORE_PASSWORD
-ultimateKeyAlias=$KEY_ALIAS
-ultimateKeyPassword=$KEY_PASSWORD
-PROPS
-          fi
-
       - name: Assemble Debug APK
         run: gradle assembleDebug --stacktrace
 
