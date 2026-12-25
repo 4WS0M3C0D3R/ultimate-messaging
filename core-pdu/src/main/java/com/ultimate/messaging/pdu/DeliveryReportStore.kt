@@ -80,14 +80,9 @@ object DeliveryReportStore {
     fun latestBadgeFor(address: String): String? {
         val norm = address.filter { it.isDigit() }.takeLast(10)
         if (norm.isEmpty()) return null
-        val match = _reports.value.firstOrNull { r ->
+        return _reports.value.firstOrNull { r ->
             r.destination.filter { it.isDigit() }.takeLast(10) == norm
-        } ?: return null
-        return when (match.statusCode) {
-            0 -> "DELIVERED"
-            in 1..31 -> "PENDING(${match.statusCode})"
-            else -> "FAILED(${match.statusCode})"
-        }
+        }?.statusBadge
     }
 
     fun clear() {
