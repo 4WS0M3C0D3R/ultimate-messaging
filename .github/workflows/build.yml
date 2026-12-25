@@ -1,13 +1,10 @@
-name: Android CI
+name: Build ULTIMATE MESSAGING APK
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
   workflow_dispatch:
-
-permissions:
-  contents: write
+  push:
+    tags:
+      - "v*"
 
 jobs:
   build:
@@ -32,21 +29,19 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          set -euo pipefail
           mkdir -p "$HOME/.gradle"
           if [ -n "$KEYSTORE_BASE64" ]; then
-            KS_PATH="$HOME/.gradle/ultimate-debug.jks"
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
-            {
-              printf 'ultimateStoreFile=%s\n' "$KS_PATH"
-              printf 'ultimateStorePassword=%s\n' "$KEYSTORE_PASSWORD"
-              printf 'ultimateKeyAlias=%s\n' "$KEY_ALIAS"
-              printf 'ultimateKeyPassword=%s\n' "$KEY_PASSWORD"
-            } > "$HOME/.gradle/gradle.properties"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/.gradle/ultimate-debug.jks"
+            cat <<PROPS > "$HOME/.gradle/gradle.properties"
+ultimateStoreFile=$HOME/.gradle/ultimate-debug.jks
+ultimateStorePassword=$KEYSTORE_PASSWORD
+ultimateKeyAlias=$KEY_ALIAS
+ultimateKeyPassword=$KEY_PASSWORD
+PROPS
           fi
 
       - name: Assemble Debug APK
-        run: gradle assembleDebug --stacktrace --no-daemon
+        run: gradle assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
