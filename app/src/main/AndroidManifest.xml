@@ -14,7 +14,7 @@
         android:allowBackup="false"
         android:label="ULTIMATE MESSAGING"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
         <activity
             android:name=".MainActivity"

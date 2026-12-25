@@ -12,9 +12,35 @@ android {
         applicationId = "com.ultimate.messaging"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("String", "GITHUB_REPO", "\"4WS0M3C0D3R/ultimate-messaging\"")
+    }
+
+    signingConfigs {
+        create("ciRelease") {
+            val storePath = System.getenv("KEYSTORE_PATH")
+            if (!storePath.isNullOrBlank() && file(storePath).exists()) {
+                storeFile = file(storePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            // Keeps same applicationId and signature when building locally or in CI
+            isMinifyEnabled = false
+        }
+        getByName("release") {
+            isMinifyEnabled = false
+            val ciSigning = signingConfigs.getByName("ciRelease")
+            if (ciSigning.storeFile != null) {
+                signingConfig = ciSigning
+            }
+        }
     }
 
     buildFeatures {
@@ -33,6 +59,7 @@ android {
 
 dependencies {
     implementation(project(":core-pdu"))
+    implementation(project(":core-security"))
     implementation(project(":feature-messages"))
     implementation(project(":feature-lab"))
     implementation(project(":feature-privileged"))

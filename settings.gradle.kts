@@ -15,6 +15,7 @@ dependencyResolutionManagement {
 rootProject.name = "ULTIMATE_MESSAGING"
 include(":app")
 include(":core-pdu")
+include(":core-security")
 include(":feature-messages")
 include(":feature-lab")
 include(":feature-privileged")
