@@ -41,12 +41,6 @@ ultimateKeyAlias=${KEY_ALIAS}
 ultimateKeyPassword=${KEY_PASSWORD}
 EOF
           fi
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
           mkdir -p "$HOME/.gradle"
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/.gradle/ultimate-debug.jks"
