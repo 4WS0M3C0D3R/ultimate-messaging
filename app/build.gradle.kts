@@ -29,6 +29,17 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val storePath = providers.gradleProperty("ultimateStoreFile").orNull
+            if (storePath != null) {
+                storeFile = file(storePath)
+                storePassword = providers.gradleProperty("ultimateStorePassword").orNull
+                keyAlias = providers.gradleProperty("ultimateKeyAlias").orNull
+                keyPassword = providers.gradleProperty("ultimateKeyPassword").orNull
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             // Keeps same applicationId and signature when building locally or in CI
