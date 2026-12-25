@@ -135,9 +135,9 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     append("RAW_PDU	${r.rawHex}")
                                 }
                             } else {
-                                "To: ${entry.destination}
+"""To: ${entry.destination}
 Body: ${entry.messageBody}
-Status: Pending PDU callback"
+Status: Pending PDU callback"""
                             }
                         }
                         triggerCopy("export_selected", "Selected Reports", exportText)
@@ -185,8 +185,8 @@ Status: Pending PDU callback"
                                     triggerCopy(
                                         "$cardKey:pending",
                                         "Sent Record",
-                                        "To: ${entry.destination}
-Body: ${entry.messageBody}"
+"""To: ${entry.destination}
+Body: ${entry.messageBody}"""
                                     )
                                 }
                             )

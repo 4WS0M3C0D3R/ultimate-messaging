@@ -10,7 +10,7 @@ data class PduFieldSpec(
 
 object PduFieldCatalog {
     fun sliceFor(label: String, rawHex: String): String {
-        val clean = rawHex.replace("\s+".toRegex(), "")
+        val clean = rawHex.replace("\\s+".toRegex(), "")
         if (clean.length < 4) return clean
         val scaLenBytes = runCatching { clean.substring(0, 2).toInt(16) }.getOrDefault(0)
         val scaEnd = (1 + scaLenBytes) * 2
