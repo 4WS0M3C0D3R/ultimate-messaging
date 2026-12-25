@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsManager
+import com.ultimate.messaging.pdu.DeliveryReportStore
 
 object SmsSender {
     const val ACTION_SMS_SENT = "com.ultimate.messaging.SMS_SENT"
@@ -63,7 +64,7 @@ object SmsSender {
                 smsManager.sendTextMessage(destination, null, body, sentIntent, deliveryIntent)
             }
 
-            // Record into Outbox/Sent provider if we hold ROLE_SMS
+            // Write real record to Telephony.Sms.Sent if we hold ROLE_SMS
             runCatching {
                 val values = ContentValues().apply {
                     put(Telephony.Sms.ADDRESS, destination)
@@ -77,7 +78,16 @@ object SmsSender {
                 context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
             }
 
-            Result.success("Sent to $destination${if (subscriptionId >= 0) " (subId=$subscriptionId)" else ""}")
+            // Record into live DeliveryReportStore (status -1 = awaiting PDU callback)
+            DeliveryReportStore.record(
+                destination = destination,
+                messageBody = body,
+                subscriptionId = subscriptionId,
+                statusCode = -1,
+                rawPduHex = null
+            )
+
+            Result.success("Sent to $destination")
         } catch (e: Exception) {
             Result.failure(e)
         }

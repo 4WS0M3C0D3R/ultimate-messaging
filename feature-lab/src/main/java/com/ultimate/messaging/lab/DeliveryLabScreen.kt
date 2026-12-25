@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ultimate.messaging.pdu.DeliveryReportStore
 import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.StatusReportDecoder
 
@@ -75,12 +77,8 @@ private fun CopyStatusIcon(
 @Composable
 fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val samples = listOf(
-        "0791198901506199065C0A814874770370622152812230226221528122402200",
-        "079119890150619906580A810931170965622152813105226221528131052245"
-    )
-    val reports = remember { samples.mapIndexed { idx, hex -> idx to StatusReportDecoder.decodeHex(hex) } }
-    val selected = remember { mutableStateMapOf<Int, Boolean>() }
+    val captured by DeliveryReportStore.reports.collectAsState()
+    val selected = remember { mutableStateMapOf<Long, Boolean>() }
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     var activeInfo by remember { mutableStateOf<PduFieldSpec?>(null) }
 
@@ -116,212 +114,204 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Delivery Report Lab", style = MaterialTheme.typography.headlineSmall)
-            Button(onClick = {
-                val chosen = reports.filter { selected[it.first] == true }
-                if (chosen.isEmpty()) {
-                    Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
-                } else {
-                    val exportText = chosen.joinToString("\n\n") { (idx, r) ->
-                        buildString {
-                            appendLine("Report #${idx + 1} | ${r.statusLabel} | MsgRef ${r.messageRef}")
-                            r.sections.forEach {
-                                appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex)}\t${it.value}")
+            Button(
+                enabled = captured.isNotEmpty(),
+                onClick = {
+                    val chosen = captured.filter { selected[it.id] == true }
+                    if (chosen.isEmpty()) {
+                        Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val exportText = chosen.joinToString("
+
+") { entry ->
+                            val hex = entry.rawPduHex
+                            if (!hex.isNullOrBlank()) {
+                                val r = StatusReportDecoder.decodeHex(hex)
+                                buildString {
+                                    appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef}")
+                                    r.sections.forEach {
+                                        appendLine("${it.label}	${PduFieldCatalog.sliceFor(it.label, r.rawHex)}	${it.value}")
+                                    }
+                                    append("RAW_PDU	${r.rawHex}")
+                                }
+                            } else {
+                                "To: ${entry.destination}
+Body: ${entry.messageBody}
+Status: Pending PDU callback"
                             }
-                            append("RAW_PDU\t${r.rawHex}")
                         }
+                        triggerCopy("export_selected", "Selected Reports", exportText)
                     }
-                    triggerCopy("export_selected", "Selected Reports", exportText)
                 }
-            }) {
+            ) {
                 Text("Export Selected")
             }
         }
 
-        reports.forEach { (idx, decoded) ->
-            val rows = decoded.sections.map { sec ->
-                PduRowData(
-                    field = sec.label,
-                    pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
-                    decodedValue = sec.value,
-                    colorTag = sec.color,
-                    spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
-                )
-            }
-            val fullTableText = buildString {
-                appendLine("Field\tPDU Slice\tDecoded\tStatus")
-                rows.forEach {
-                    appendLine("${it.field}\t${it.pduSlice}\t${it.decodedValue}\t${decoded.statusLabel}")
-                }
-                append("RAW_PDU\t${decoded.rawHex}\t${decoded.statusLabel}")
-            }
-            val cardKey = "r$idx"
+        if (captured.isEmpty()) {
+            Text(
+                "No live delivery reports captured yet. Send an SMS with Request Delivery Report enabled to inspect real PDUs here.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        captured.forEach { entry ->
+            val cardKey = "r_${entry.id}"
+            val rawHex = entry.rawPduHex
 
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Checkbox(
-                                checked = selected[idx] == true,
-                                onCheckedChange = { selected[idx] = it }
-                            )
-                            Text(
-                                "${decoded.statusLabel} • MsgRef ${decoded.messageRef}",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.clickable {
+                    if (rawHex.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Checkbox(
+                                    checked = selected[entry.id] == true,
+                                    onCheckedChange = { selected[entry.id] = it }
+                                )
+                                Column {
+                                    Text("To: ${entry.destination}", style = MaterialTheme.typography.titleSmall)
+                                    Text("Sent • Awaiting SMS-STATUS-REPORT PDU", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            CopyStatusIcon(
+                                copied = copiedKeys["$cardKey:pending"] == true,
+                                desc = "Copy",
+                                onClick = {
                                     triggerCopy(
-                                        "$cardKey:header",
-                                        "Header",
-                                        "${decoded.statusLabel} • MsgRef ${decoded.messageRef}"
+                                        "$cardKey:pending",
+                                        "Sent Record",
+                                        "To: ${entry.destination}
+Body: ${entry.messageBody}"
                                     )
                                 }
                             )
                         }
-                        CopyStatusIcon(
-                            copied = copiedKeys["$cardKey:table"] == true,
-                            desc = "Copy table",
-                            onClick = { triggerCopy("$cardKey:table", "Full Table", fullTableText) }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            .padding(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Field",
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .weight(0.26f)
-                                .clickable {
-                                    triggerCopy("$cardKey:col:field", "Field Column", rows.joinToString("\n") { it.field })
-                                }
-                        )
-                        Text(
-                            "PDU",
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .weight(0.24f)
-                                .clickable {
-                                    triggerCopy("$cardKey:col:pdu", "PDU Column", rows.joinToString("\n") { it.pduSlice })
-                                }
-                        )
-                        Text(
-                            "Decoded",
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .weight(0.36f)
-                                .clickable {
-                                    triggerCopy("$cardKey:col:val", "Decoded Column", rows.joinToString("\n") { it.decodedValue })
-                                }
-                        )
-                        Text(
-                            "Row",
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.weight(0.14f)
-                        )
-                    }
-
-                    rows.forEachIndexed { rIdx, row ->
-                        val tint = when (row.colorTag) {
-                            PduSectionColor.CYAN -> Color(0xFF00BCD4)
-                            PduSectionColor.BLUE -> Color(0xFF448AFF)
-                            PduSectionColor.MAGENTA -> Color(0xFFE040FB)
-                            PduSectionColor.AMBER -> Color(0xFFFFB300)
-                            PduSectionColor.EMERALD -> Color(0xFF00E676)
-                            PduSectionColor.CRIMSON -> Color(0xFFFF5252)
-                            PduSectionColor.MUTED -> Color(0xFF90A4AE)
+                    } else {
+                        val decoded = remember(rawHex) { StatusReportDecoder.decodeHex(rawHex) }
+                        val rows = decoded.sections.map { sec ->
+                            PduRowData(
+                                field = sec.label,
+                                pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
+                                decodedValue = sec.value,
+                                colorTag = sec.color,
+                                spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
+                            )
                         }
-                        val rowKey = "$cardKey:r$rIdx"
+                        val fullTableText = buildString {
+                            appendLine("Field	PDU Slice	Decoded	Status")
+                            rows.forEach {
+                                appendLine("${it.field}	${it.pduSlice}	${it.decodedValue}	${decoded.statusLabel}")
+                            }
+                            append("RAW_PDU	${decoded.rawHex}	${decoded.statusLabel}")
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Checkbox(
+                                    checked = selected[entry.id] == true,
+                                    onCheckedChange = { selected[entry.id] = it }
+                                )
+                                Text(
+                                    "${decoded.statusLabel} • MsgRef ${decoded.messageRef}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.clickable {
+                                        triggerCopy(
+                                            "$cardKey:header",
+                                            "Header",
+                                            "${decoded.statusLabel} • MsgRef ${decoded.messageRef}"
+                                        )
+                                    }
+                                )
+                            }
+                            CopyStatusIcon(
+                                copied = copiedKeys["$cardKey:table"] == true,
+                                desc = "Copy table",
+                                onClick = { triggerCopy("$cardKey:table", "Full Table", fullTableText) }
+                            )
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.dp),
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                .padding(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))
+                            Text("PDU", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.24f))
+                            Text("Decoded", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.36f))
+                            Text("Row", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.14f))
+                        }
+
+                        rows.forEachIndexed { rIdx, row ->
+                            val tint = when (row.colorTag) {
+                                PduSectionColor.CYAN -> Color(0xFF00BCD4)
+                                PduSectionColor.BLUE -> Color(0xFF448AFF)
+                                PduSectionColor.MAGENTA -> Color(0xFFE040FB)
+                                PduSectionColor.AMBER -> Color(0xFFFFB300)
+                                PduSectionColor.EMERALD -> Color(0xFF00E676)
+                                PduSectionColor.CRIMSON -> Color(0xFFFF5252)
+                                PduSectionColor.MUTED -> Color(0xFF90A4AE)
+                            }
+                            val rowKey = "$cardKey:r$rIdx"
                             Row(
-                                modifier = Modifier.weight(0.26f),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    row.field,
-                                    color = tint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier
-                                        .weight(1f, false)
-                                        .clickable { triggerCopy("$rowKey:f", row.field, row.field) }
-                                )
-                                IconButton(
-                                    onClick = { activeInfo = row.spec },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Info,
-                                        contentDescription = "Info",
-                                        modifier = Modifier.size(15.dp)
-                                    )
+                                Row(Modifier.weight(0.26f), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(row.field, color = tint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, false))
+                                    IconButton(onClick = { activeInfo = row.spec }, modifier = Modifier.size(24.dp)) {
+                                        Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
+                                    }
                                 }
+                                Text(
+                                    row.pduSlice,
+                                    color = tint,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(0.24f).clickable { triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice) }
+                                )
+                                Text(
+                                    row.decodedValue,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(0.36f).clickable { triggerCopy("$rowKey:v", row.field, row.decodedValue) }
+                                )
+                                CopyStatusIcon(
+                                    copied = copiedKeys["$rowKey:all"] == true,
+                                    desc = "Copy row",
+                                    onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}	${row.pduSlice}	${row.decodedValue}") },
+                                    modifier = Modifier.weight(0.14f)
+                                )
                             }
+                            HorizontalDivider()
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                row.pduSlice,
-                                color = tint,
+                                decoded.rawHex,
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier
-                                    .weight(0.24f)
-                                    .clickable { triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice) }
-                            )
-                            Text(
-                                row.decodedValue,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier
-                                    .weight(0.36f)
-                                    .clickable { triggerCopy("$rowKey:v", row.field, row.decodedValue) }
+                                modifier = Modifier.weight(1f).clickable { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
                             )
                             CopyStatusIcon(
-                                copied = copiedKeys["$rowKey:all"] == true,
-                                desc = "Copy row",
-                                onClick = {
-                                    triggerCopy(
-                                        "$rowKey:all",
-                                        "Row",
-                                        "${row.field}\t${row.pduSlice}\t${row.decodedValue}"
-                                    )
-                                },
-                                modifier = Modifier.weight(0.14f)
+                                copied = copiedKeys["$cardKey:hex"] == true,
+                                desc = "Copy RAW PDU",
+                                onClick = { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
                             )
                         }
-                        HorizontalDivider()
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            decoded.rawHex,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
-                        )
-                        CopyStatusIcon(
-                            copied = copiedKeys["$cardKey:hex"] == true,
-                            desc = "Copy RAW PDU",
-                            onClick = { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
-                        )
                     }
                 }
             }

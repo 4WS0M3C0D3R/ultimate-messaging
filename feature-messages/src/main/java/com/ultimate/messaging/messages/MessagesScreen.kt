@@ -17,14 +17,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +40,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,8 +49,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun MessagesScreen(modifier: Modifier = Modifier) {
@@ -55,37 +66,40 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     var selectedSimIndex by remember { mutableIntStateOf(0) }
     val folders = listOf("Inbox", "Outbox", "Sent", "Trash")
     var selectedFolder by remember { mutableIntStateOf(0) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var messages by remember { mutableStateOf<List<SmsRecord>>(emptyList()) }
 
     var showComposer by remember { mutableStateOf(false) }
     var recipient by remember { mutableStateOf("") }
     var messageBody by remember { mutableStateOf("") }
     var requestReport by remember { mutableStateOf(true) }
 
+    val currentSubId = activeSims.getOrNull(selectedSimIndex)?.subscriptionId ?: -1
+
+    LaunchedEffect(selectedFolder, currentSubId, hasSmsPerms, refreshTick) {
+        messages = if (hasSmsPerms) {
+            SmsRepository.loadFolder(context, selectedFolder, currentSubId)
+        } else {
+            emptyList()
+        }
+    }
+
     val roleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         isDefault = isDefaultSmsApp(context)
         hasSmsPerms = hasSmsPermissions(context)
-        Toast.makeText(
-            context,
-            if (isDefault) "Default SMS set :)" else "Default SMS not granted :(",
-            Toast.LENGTH_SHORT
-        ).show()
+        refreshTick++
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasSmsPerms = hasSmsPermissions(context)
-        Toast.makeText(
-            context,
-            if (hasSmsPerms) "SMS permissions granted :)" else "Allow Restricted Settings in App Info :(",
-            Toast.LENGTH_SHORT
-        ).show()
+        refreshTick++
     }
 
     if (showComposer) {
-        val currentSubId = activeSims.getOrNull(selectedSimIndex)?.subscriptionId ?: -1
         AlertDialog(
             onDismissRequest = { showComposer = false },
             title = { Text("New SMS / MMS") },
@@ -139,6 +153,8 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                         recipient = ""
                         messageBody = ""
                         showComposer = false
+                        selectedFolder = 2 // Jump to Sent
+                        refreshTick++
                     }.onFailure { err ->
                         Toast.makeText(context, "Send failed: ${err.message ?: "error"}", Toast.LENGTH_SHORT).show()
                     }
@@ -152,6 +168,8 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
         )
     }
 
+    val dateFmt = remember { SimpleDateFormat("dd MMM HH:mm:ss", Locale.getDefault()) }
+
     Scaffold(
         modifier = modifier,
         floatingActionButton = {
@@ -162,24 +180,26 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     ) { innerPadding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Messages", style = MaterialTheme.typography.headlineSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Messages", style = MaterialTheme.typography.headlineSmall)
+                IconButton(onClick = { refreshTick++ }) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                }
+            }
 
             if (!isDefault || !hasSmsPerms) {
-                Text(
-                    text = if (!isDefault) "Not set as default SMS app yet."
-                    else "SMS Permissions missing (check Restricted Settings in App Info).",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             val rm = context.getSystemService(RoleManager::class.java)
                             val intent = rm?.createRequestRoleIntent(RoleManager.ROLE_SMS)
                             if (intent != null) roleLauncher.launch(intent)
-                            else Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
                         }
                     }) { Text("Set Default SMS") }
                     OutlinedButton(onClick = {
@@ -194,13 +214,13 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                             )
                         )
                     }) { Text("Allow SMS") }
+                    OutlinedButton(onClick = {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                        context.startActivity(intent)
+                    }) { Text("App Info") }
                 }
-                OutlinedButton(onClick = {
-                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                        data = Uri.fromParts("package", context.packageName, null)
-                    }
-                    context.startActivity(intent)
-                }) { Text("Open App Info") }
             }
 
             if (activeSims.size > 1) {
@@ -225,12 +245,43 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                 }
             }
 
-            val simLabel = if (activeSims.size > 1) {
-                val sim = activeSims.getOrNull(selectedSimIndex)
-                "SIM ${(sim?.slotIndex ?: 0) + 1} (subId=${sim?.subscriptionId ?: -1})"
-            } else "Single SIM"
-
-            Text("Viewing ${folders[selectedFolder]} • $simLabel", style = MaterialTheme.typography.bodyMedium)
+            if (messages.isEmpty()) {
+                Text(
+                    "No messages in ${folders[selectedFolder]} yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp)
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(messages, key = { "${it.id}_${it.dateMs}" }) { msg ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        "${msg.address} • ${dateFmt.format(Date(msg.dateMs))}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(msg.body, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                if (selectedFolder != 3) {
+                                    IconButton(onClick = {
+                                        SmsRepository.moveToTrash(msg)
+                                        refreshTick++
+                                    }) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = "Move to Trash")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

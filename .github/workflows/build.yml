@@ -22,24 +22,6 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Restore permanent keystore & Gradle signing config
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          mkdir -p "$HOME/.gradle"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/.gradle/ultimate-debug.jks"
-            cat <<PROPS > "$HOME/.gradle/gradle.properties"
-ultimateStoreFile=$HOME/.gradle/ultimate-debug.jks
-ultimateStorePassword=$KEYSTORE_PASSWORD
-ultimateKeyAlias=$KEY_ALIAS
-ultimateKeyPassword=$KEY_PASSWORD
-PROPS
-          fi
-
       - name: Assemble Debug APK
         run: gradle assembleDebug --stacktrace
 
@@ -47,11 +29,3 @@ PROPS
         with:
           name: ultimate-messaging-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: app/build/outputs/apk/debug/*.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

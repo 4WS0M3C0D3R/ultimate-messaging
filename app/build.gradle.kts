@@ -12,8 +12,8 @@ android {
         applicationId = "com.ultimate.messaging"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
         buildConfigField("String", "GITHUB_REPO", "\"4WS0M3C0D3R/ultimate-messaging\"")
     }
 
@@ -29,17 +29,6 @@ android {
         }
     }
 
-    signingConfigs {
-        getByName("debug") {
-            val storePath = providers.gradleProperty("ultimateStoreFile").orNull
-            if (storePath != null) {
-                storeFile = file(storePath)
-                storePassword = providers.gradleProperty("ultimateStorePassword").orNull
-                keyAlias = providers.gradleProperty("ultimateKeyAlias").orNull
-                keyPassword = providers.gradleProperty("ultimateKeyPassword").orNull
-            }
-        }
-    }
     buildTypes {
         getByName("debug") {
             // Keeps same applicationId and signature when building locally or in CI
