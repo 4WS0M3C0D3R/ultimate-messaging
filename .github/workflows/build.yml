@@ -1,10 +1,13 @@
-name: Build ULTIMATE MESSAGING APK
+name: Android CI
 
 on:
-  workflow_dispatch:
   push:
-    tags:
-      - "v*"
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -34,13 +37,14 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             KS_PATH="$HOME/.gradle/ultimate-debug.jks"
             printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
-            cat <<EOF > "$HOME/.gradle/gradle.properties"
+            cat <<PROPS > "$HOME/.gradle/gradle.properties"
 ultimateStoreFile=${KS_PATH}
 ultimateStorePassword=${KEYSTORE_PASSWORD}
 ultimateKeyAlias=${KEY_ALIAS}
 ultimateKeyPassword=${KEY_PASSWORD}
-EOF
+PROPS
           fi
+
       - name: Assemble Debug APK
         run: gradle assembleDebug --stacktrace
 
