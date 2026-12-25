@@ -2,8 +2,8 @@ name: Android CI
 
 on:
   push:
-    branches: [ main ]
-    tags: [ 'v*' ]
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -37,12 +37,12 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             KS_PATH="$HOME/.gradle/ultimate-debug.jks"
             printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
-            cat <<PROPS > "$HOME/.gradle/gradle.properties"
-ultimateStoreFile=${KS_PATH}
-ultimateStorePassword=${KEYSTORE_PASSWORD}
-ultimateKeyAlias=${KEY_ALIAS}
-ultimateKeyPassword=${KEY_PASSWORD}
-PROPS
+            {
+              printf 'ultimateStoreFile=%s\n' "$KS_PATH"
+              printf 'ultimateStorePassword=%s\n' "$KEYSTORE_PASSWORD"
+              printf 'ultimateKeyAlias=%s\n' "$KEY_ALIAS"
+              printf 'ultimateKeyPassword=%s\n' "$KEY_PASSWORD"
+            } > "$HOME/.gradle/gradle.properties"
           fi
 
       - name: Assemble Debug APK
