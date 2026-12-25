@@ -80,9 +80,10 @@ object DeliveryReportStore {
     fun latestBadgeFor(address: String): String? {
         val norm = address.filter { it.isDigit() }.takeLast(10)
         if (norm.isEmpty()) return null
-        return _reports.value.firstOrNull { r ->
+        val match: CapturedReport? = _reports.value.firstOrNull { r: CapturedReport ->
             r.destination.filter { it.isDigit() }.takeLast(10) == norm
-        }?.statusBadge
+        }
+        return match?.statusBadge
     }
 
     fun clear() {
