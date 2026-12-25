@@ -71,13 +71,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 if (chosen.isEmpty()) {
                     Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
                 } else {
-                    val exportText = chosen.joinToString("
-
-") { (idx, r) ->
+                    val exportText = chosen.joinToString("\n\n") { (idx, r) ->
                         buildString {
                             appendLine("Report #${idx + 1} | ${r.statusLabel} | MsgRef ${r.messageRef}")
-                            r.sections.forEach { appendLine("${it.label}	${it.value}") }
-                            append("RAW_PDU	${r.rawHex}")
+                            r.sections.forEach { sec -> appendLine("${sec.label}\t${sec.value}") }
+                            append("RAW_PDU\t${r.rawHex}")
                         }
                     }
                     copyWithToast(context, "Selected Reports", exportText)
@@ -90,9 +88,9 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         reports.forEach { (idx, decoded) ->
             val rows = decoded.sections.map { Triple(it.label, it.value, it.color) }
             val fullTableText = buildString {
-                appendLine("Field	Value	Status")
-                rows.forEach { (k, v, _) -> appendLine("$k	$v	${decoded.statusLabel}") }
-                append("RAW_PDU	${decoded.rawHex}	${decoded.statusLabel}")
+                appendLine("Field\tValue\tStatus")
+                rows.forEach { (k, v, _) -> appendLine("$k\t$v\t${decoded.statusLabel}") }
+                append("RAW_PDU\t${decoded.rawHex}\t${decoded.statusLabel}")
             }
 
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -120,7 +118,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         }
                     }
 
-                    // Column header row (click column name to copy entire column)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -132,30 +129,21 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .weight(0.28f)
-                                .clickable {
-                                    copyWithToast(context, "Field Column", rows.joinToString("
-") { it.first })
-                                }
+                                .clickable { copyWithToast(context, "Field Column", rows.joinToString("\n") { it.first }) }
                         )
                         Text(
                             "Value",
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .weight(0.47f)
-                                .clickable {
-                                    copyWithToast(context, "Value Column", rows.joinToString("
-") { it.second })
-                                }
+                                .clickable { copyWithToast(context, "Value Column", rows.joinToString("\n") { it.second }) }
                         )
                         Text(
                             "Row",
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .weight(0.25f)
-                                .clickable {
-                                    copyWithToast(context, "Status Column", rows.joinToString("
-") { decoded.statusLabel })
-                                }
+                                .clickable { copyWithToast(context, "Status Column", rows.joinToString("\n") { decoded.statusLabel }) }
                         )
                     }
 
