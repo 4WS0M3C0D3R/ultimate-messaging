@@ -1,10 +1,13 @@
-name: Build ULTIMATE MESSAGING APK
+name: Android CI
 
 on:
-  workflow_dispatch:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -12,46 +15,49 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Restore permanent keystore & Gradle signing config
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PATH_SECRET: ${{ secrets.KEYSTORE_PATH }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/keystore"
+          KS_OUT="$RUNNER_TEMP/keystore/release.jks"
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_OUT"
+          elif [ -n "${KEYSTORE_PATH_SECRET:-}" ] && [ -f "$KEYSTORE_PATH_SECRET" ]; then
+            cp "$KEYSTORE_PATH_SECRET" "$KS_OUT"
+          else
+            echo "Missing KEYSTORE_BASE64 secret" >&2
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$KS_OUT" >> "$GITHUB_ENV"
+
+      - name: Assemble Debug APK
+        env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          mkdir -p "$HOME/.gradle"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/.gradle/ultimate-debug.jks"
-            cat <<PROPS > "$HOME/.gradle/gradle.properties"
-ultimateStoreFile=$HOME/.gradle/ultimate-debug.jks
-ultimateStorePassword=$KEYSTORE_PASSWORD
-ultimateKeyAlias=$KEY_ALIAS
-ultimateKeyPassword=$KEY_PASSWORD
-PROPS
-          fi
+        run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Assemble Debug APK
-        run: gradle assembleDebug --stacktrace
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ultimate-messaging-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-
-      - name: Publish GitHub Release on tag
+      - name: Publish release APK on tag push
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: app/build/outputs/apk/debug/*.apk
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
+          test -n "$APK"
+          TAG="${GITHUB_REF#refs/tags/}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" --title "$TAG" --generate-notes
+          fi
