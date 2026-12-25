@@ -29,6 +29,24 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            KS_PATH="$HOME/.gradle/ultimate-debug.jks"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+            cat <<EOF > "$HOME/.gradle/gradle.properties"
+ultimateStoreFile=${KS_PATH}
+ultimateStorePassword=${KEYSTORE_PASSWORD}
+ultimateKeyAlias=${KEY_ALIAS}
+ultimateKeyPassword=${KEY_PASSWORD}
+EOF
+          fi
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
           mkdir -p "$HOME/.gradle"
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/.gradle/ultimate-debug.jks"
