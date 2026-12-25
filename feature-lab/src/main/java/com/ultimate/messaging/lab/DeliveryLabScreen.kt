@@ -121,19 +121,23 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     if (chosen.isEmpty()) {
                         Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
                     } else {
-                        val exportText = chosen.joinToString("\n\n") { entry ->
+                        val exportText = chosen.joinToString("
+
+") { entry ->
                             val hex = entry.rawPduHex
                             if (!hex.isNullOrBlank()) {
                                 val r = StatusReportDecoder.decodeHex(hex)
                                 buildString {
                                     appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef}")
                                     r.sections.forEach {
-                                        appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex)}\t${it.value}")
+                                        appendLine("${it.label}	${PduFieldCatalog.sliceFor(it.label, r.rawHex)}	${it.value}")
                                     }
-                                    append("RAW_PDU\t${r.rawHex}")
+                                    append("RAW_PDU	${r.rawHex}")
                                 }
                             } else {
-                                "To: ${entry.destination}\nBody: ${entry.messageBody}\nStatus: Pending PDU callback"
+                                "To: ${entry.destination}
+Body: ${entry.messageBody}
+Status: Pending PDU callback"
                             }
                         }
                         triggerCopy("export_selected", "Selected Reports", exportText)
@@ -181,7 +185,8 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     triggerCopy(
                                         "$cardKey:pending",
                                         "Sent Record",
-                                        "To: ${entry.destination}\nBody: ${entry.messageBody}"
+                                        "To: ${entry.destination}
+Body: ${entry.messageBody}"
                                     )
                                 }
                             )
@@ -198,11 +203,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                             )
                         }
                         val fullTableText = buildString {
-                            appendLine("Field\tPDU Slice\tDecoded\tStatus")
+                            appendLine("Field	PDU Slice	Decoded	Status")
                             rows.forEach {
-                                appendLine("${it.field}\t${it.pduSlice}\t${it.decodedValue}\t${decoded.statusLabel}")
+                                appendLine("${it.field}	${it.pduSlice}	${it.decodedValue}	${decoded.statusLabel}")
                             }
-                            append("RAW_PDU\t${decoded.rawHex}\t${decoded.statusLabel}")
+                            append("RAW_PDU	${decoded.rawHex}	${decoded.statusLabel}")
                         }
 
                         Row(
@@ -283,7 +288,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 CopyStatusIcon(
                                     copied = copiedKeys["$rowKey:all"] == true,
                                     desc = "Copy row",
-                                    onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t${row.decodedValue}") },
+                                    onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}	${row.pduSlice}	${row.decodedValue}") },
                                     modifier = Modifier.weight(0.14f)
                                 )
                             }

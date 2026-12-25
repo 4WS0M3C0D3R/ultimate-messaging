@@ -39,7 +39,9 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.ultimate.messaging.pdu.DeliveryReportStore
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,6 +77,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     var requestReport by remember { mutableStateOf(true) }
 
     val currentSubId = activeSims.getOrNull(selectedSimIndex)?.subscriptionId ?: -1
+    val capturedReports by DeliveryReportStore.reports.collectAsState()
 
     LaunchedEffect(selectedFolder, currentSubId, hasSmsPerms, refreshTick) {
         messages = if (hasSmsPerms) {
@@ -262,20 +265,32 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val badge = if (selectedFolder == 2) {
+                                        capturedReports.firstOrNull { r ->
+                                            val a = msg.address.filter { it.isDigit() }.takeLast(10)
+                                            val b = r.destination.filter { it.isDigit() }.takeLast(10)
+                                            a.isNotEmpty() && a == b
+                                        }?.statusBadge ?: if (msg.status == 0) "0x00" else null
+                                    } else null
                                     Text(
-                                        "${msg.address} • ${dateFmt.format(Date(msg.dateMs))}",
+                                        buildString {
+                                            append("${msg.address} • ${dateFmt.format(Date(msg.dateMs))}")
+                                            if (badge != null) append(" • $badge")
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(msg.body, style = MaterialTheme.typography.bodyMedium)
                                 }
-                                if (selectedFolder != 3) {
-                                    IconButton(onClick = {
-                                        SmsRepository.moveToTrash(msg)
-                                        refreshTick++
-                                    }) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = "Move to Trash")
+                                IconButton(onClick = {
+                                    if (selectedFolder != 3) {
+                                        SmsRepository.moveToTrash(context, msg, selectedFolder)
+                                    } else {
+                                        SmsRepository.deletePermanently(context, msg)
                                     }
+                                    refreshTick++
+                                }) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = if (selectedFolder != 3) "Move to Trash" else "Delete permanently")
                                 }
                             }
                         }

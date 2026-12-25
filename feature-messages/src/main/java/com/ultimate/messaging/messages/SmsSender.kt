@@ -37,18 +37,43 @@ object SmsSender {
                 }
             }
 
+            val insertedUri = runCatching {
+                val values = ContentValues().apply {
+                    put(Telephony.Sms.ADDRESS, destination)
+                    put(Telephony.Sms.BODY, body)
+                    put(Telephony.Sms.DATE, System.currentTimeMillis())
+                    put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_OUTBOX)
+                    if (subscriptionId >= 0) {
+                        put(Telephony.Sms.SUBSCRIPTION_ID, subscriptionId)
+                    }
+                }
+                context.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, values)
+            }.getOrNull()
+
+            val reqBase = (System.currentTimeMillis() and 0x3FFF).toInt()
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
             val sentIntent = PendingIntent.getBroadcast(
                 context,
-                (System.currentTimeMillis() and 0x7FFF).toInt(),
-                Intent(ACTION_SMS_SENT).setPackage(context.packageName),
+                reqBase,
+                Intent(context, SmsStatusReceiver::class.java).apply {
+                    action = ACTION_SMS_SENT
+                    putExtra("dest", destination)
+                    putExtra("sub_id", subscriptionId)
+                    insertedUri?.let { putExtra("msg_uri", it.toString()) }
+                },
                 flags
             )
             val deliveryIntent = if (requestDeliveryReport) {
                 PendingIntent.getBroadcast(
                     context,
-                    ((System.currentTimeMillis() + 1) and 0x7FFF).toInt(),
-                    Intent(ACTION_SMS_DELIVERED).setPackage(context.packageName),
+                    reqBase + 1,
+                    Intent(context, SmsStatusReceiver::class.java).apply {
+                        action = ACTION_SMS_DELIVERED
+                        putExtra("dest", destination)
+                        putExtra("sub_id", subscriptionId)
+                        insertedUri?.let { putExtra("msg_uri", it.toString()) }
+                    },
                     flags
                 )
             } else null
@@ -64,21 +89,6 @@ object SmsSender {
                 smsManager.sendTextMessage(destination, null, body, sentIntent, deliveryIntent)
             }
 
-            // Write real record to Telephony.Sms.Sent if we hold ROLE_SMS
-            runCatching {
-                val values = ContentValues().apply {
-                    put(Telephony.Sms.ADDRESS, destination)
-                    put(Telephony.Sms.BODY, body)
-                    put(Telephony.Sms.DATE, System.currentTimeMillis())
-                    put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
-                    if (subscriptionId >= 0) {
-                        put(Telephony.Sms.SUBSCRIPTION_ID, subscriptionId)
-                    }
-                }
-                context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
-            }
-
-            // Record into live DeliveryReportStore (status -1 = awaiting PDU callback)
             DeliveryReportStore.record(
                 destination = destination,
                 messageBody = body,
@@ -87,7 +97,7 @@ object SmsSender {
                 rawPduHex = null
             )
 
-            Result.success("Sent to $destination")
+            Result.success("Queued to $destination")
         } catch (e: Exception) {
             Result.failure(e)
         }

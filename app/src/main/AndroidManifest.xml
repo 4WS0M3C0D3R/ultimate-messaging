@@ -75,5 +75,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+            <receiver
+            android:name="com.ultimate.messaging.messages.SmsStatusReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.ultimate.messaging.SMS_SENT" />
+                <action android:name="com.ultimate.messaging.SMS_DELIVERED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
