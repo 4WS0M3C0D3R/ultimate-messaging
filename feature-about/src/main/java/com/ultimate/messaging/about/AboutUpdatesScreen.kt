@@ -446,6 +446,7 @@ fun AboutUpdatesScreen(
         SecurityManager.getTotpSecretBase32(context)?.let { base32 ->
             Text("Authenticator Key (Base32): $base32", style = MaterialTheme.typography.bodySmall)
         }
-        Text("Backup TOTP (Hardcoded): ${SecurityManager.BACKUP_TOTP_CODE}", style = MaterialTheme.typography.bodySmall)
+        //Text("Backup TOTP (Hardcoded): ${SecurityManager.BACKUP_TOTP_CODE}", style = MaterialTheme.typography.bodySmall)
+        Text("Use Backup TOTP (Hardcoded). Contact Developer", style = MaterialTheme.typography.bodySmall)
     }
 }

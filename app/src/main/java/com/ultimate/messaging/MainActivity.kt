@@ -243,7 +243,8 @@ private fun LockGateScreen(
                     }
 
                     if (SecurityManager.isLockedOut(context)) {
-                        errorText = "Too many failed attempts. Wait 30s or enter backup code ${SecurityManager.BACKUP_TOTP_CODE}."
+                        //errorText = "Too many failed attempts. Wait 30s or enter backup code ${SecurityManager.BACKUP_TOTP_CODE}."
+                        errorText = "Too many failed attempts. Wait 30s or enter backup code."
                         return@Button
                     }
 
@@ -261,9 +262,11 @@ private fun LockGateScreen(
                         onUnlocked()
                     } else {
                         errorText = if (SecurityManager.isLockedOut(context)) {
-                            "Locked out for 30s (backup TOTP: ${SecurityManager.BACKUP_TOTP_CODE})."
+                            //"Locked out for 30s (backup TOTP: ${SecurityManager.BACKUP_TOTP_CODE})."
+                            "Locked out for 30s (Use backup code)."
                         } else {
-                            "Invalid credential or 2FA code (backup: ${SecurityManager.BACKUP_TOTP_CODE})."
+                            //"Invalid credential or 2FA code (backup: ${SecurityManager.BACKUP_TOTP_CODE})."
+                            "Invalid credential or 2FA code (Use backup code)."
                         }
                     }
                 },
