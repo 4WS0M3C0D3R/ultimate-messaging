@@ -1,0 +1,87 @@
+package com.ultimate.messaging.about
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+object InAppUpdateInstaller {
+    suspend fun downloadAndInstallReleaseApk(
+        context: Context,
+        assetDownloadUrl: String,
+        bearerToken: String? = null,
+        onProgress: (Int) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val apkFile = File(updatesDir, "ultimate-messaging-update.apk")
+
+            val conn = (URL(assetDownloadUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/octet-stream")
+                if (!bearerToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $bearerToken")
+                }
+                connectTimeout = 20_000
+                readTimeout = 30_000
+            }
+
+            conn.inputStream.use { input ->
+                val total = conn.contentLength.takeIf { it > 0 } ?: -1
+                var readSoFar = 0L
+                FileOutputStream(apkFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        readSoFar += n
+                        if (total > 0) {
+                            val pct = ((readSoFar * 100) / total).toInt().coerceIn(0, 100)
+                            withContext(Dispatchers.Main) { onProgress(pct) }
+                        }
+                    }
+                    output.flush()
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                installApk(context, apkFile)
+            }
+            apkFile
+        }
+    }
+
+    fun installApk(context: Context, apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(settingsIntent)
+            return
+        }
+
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}

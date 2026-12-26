@@ -14,7 +14,6 @@ if [ ! -d ".git" ]; then
   git remote add origin "https://github.com/${REPO_SLUG}.git" 2>/dev/null || git remote set-url origin "https://github.com/${REPO_SLUG}.git"
 fi
 
-# Determine last known version
 if [ -f "$VERSION_FILE" ]; then
   LAST_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
 else
@@ -22,7 +21,6 @@ else
   LAST_VERSION="${LAST_VERSION:-v1.0.0}"
 fi
 
-# Suggest next patch version (e.g. v1.4.2 -> v1.4.3)
 SUGGESTED_NEXT="$LAST_VERSION"
 if [[ "$LAST_VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   MAJOR="${BASH_REMATCH[1]}"
