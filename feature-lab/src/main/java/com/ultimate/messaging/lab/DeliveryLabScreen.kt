@@ -157,6 +157,14 @@ private fun decodeSmscHex(rawInput: String): SmscDecodeResult? {
     )
 }
 
+private fun bestSmscDecode(pduSlice: String, decodedValue: String): SmscDecodeResult? {
+    val cleanValueHex = decodedValue.substringBefore("(").replace(Regex("[^0-9A-Fa-f]"), "")
+    val cleanSliceHex = pduSlice.substringBefore("(").replace(Regex("[^0-9A-Fa-f]"), "")
+    val primary = if (cleanValueHex.length > cleanSliceHex.length) cleanValueHex else cleanSliceHex
+    val secondary = if (primary === cleanValueHex) cleanSliceHex else cleanValueHex
+    return decodeSmscHex(primary) ?: decodeSmscHex(secondary)
+}
+
 private data class SmsTelemetry(
     val charCount: Int,
     val byteCountUtf8: Int,
