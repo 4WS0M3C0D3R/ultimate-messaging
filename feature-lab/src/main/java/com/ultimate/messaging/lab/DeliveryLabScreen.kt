@@ -110,6 +110,13 @@ private fun escapeJson(value: String): String = buildString(value.length + 8) {
     }
     append('"')
 }
+
+private fun textToPduHex(text: String): String {
+    if (text.isEmpty()) return ""
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    return bytes.joinToString("") { "%02X".format(it) }
+}
+
 private fun buildColorCodedHex(rawHex: String): AnnotatedString {
     val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
     if (clean.isEmpty()) return AnnotatedString("NO_RAW_PDU")
@@ -417,28 +424,35 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         val hex = entry.rawPduHex
                                         if (!hex.isNullOrBlank()) {
                                             val r = StatusReportDecoder.decodeHex(hex)
+                                            val sentHex = textToPduHex(entry.messageBody)
                                             buildString {
                                                 appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef}")
+                                                if (entry.messageBody.isNotBlank()) {
+                                                    appendLine("SENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}")
+                                                }
                                                 r.sections.forEach {
                                                     appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex)}\t${it.value}")
                                                 }
                                                 append("RAW_PDU\t${r.rawHex}")
                                             }
                                         } else {
-                                            "To: ${entry.destination}\nBody: ${entry.messageBody}\nStatus: Pending PDU callback"
+                                            val sentHex = textToPduHex(entry.messageBody)
+                                            "To: ${entry.destination}\nSENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}\nStatus: Pending PDU callback"
                                         }
                                     }
                                     ExportFormat.JSON -> targetList.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") { entry ->
                                         val hex = entry.rawPduHex
                                         if (!hex.isNullOrBlank()) {
                                             val r = StatusReportDecoder.decodeHex(hex)
+                                            val sentHex = textToPduHex(entry.messageBody)
                                             val fieldsJson = r.sections.joinToString(prefix = "[", postfix = "]") { sec ->
                                                 val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex)
                                                 "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
                                             }
-                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
+                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
                                         } else {
-                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"body\":${escapeJson(entry.messageBody)},\"status\":\"PENDING\"}"
+                                            val sentHex = textToPduHex(entry.messageBody)
+                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"body\":${escapeJson(entry.messageBody)},\"status\":\"PENDING\"}"
                                         }
                                     }
                                 }
@@ -632,6 +646,9 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         )
                                         Column {
                                             Text("To: ${entry.destination}", style = MaterialTheme.typography.titleSmall)
+                                            if (entry.messageBody.isNotBlank()) {
+                                                Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
+                                            }
                                             Text("Sent • Awaiting SMS-STATUS-REPORT PDU", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFCA28))
                                         }
                                     }
@@ -650,20 +667,39 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 }
                             } else {
                                 val decoded = remember(rawHex) { StatusReportDecoder.decodeHex(rawHex) }
-                                val rows = remember(rawHex, decoded) {
-                                    decoded.sections.map { sec ->
-                                        PduRowData(
-                                            field = sec.label,
-                                            pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
-                                            decodedValue = sec.value,
-                                            colorTag = sec.color,
-                                            spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
-                                        )
+                                val sentHex = remember(entry.messageBody) { textToPduHex(entry.messageBody) }
+                                val rows = remember(rawHex, decoded, entry.messageBody, sentHex) {
+                                    buildList {
+                                        if (entry.messageBody.isNotBlank()) {
+                                            add(
+                                                PduRowData(
+                                                    field = "SENT_TEXT",
+                                                    pduSlice = "UTF8:${sentHex.take(12)}${if (sentHex.length > 12) "…" else ""}",
+                                                    decodedValue = entry.messageBody,
+                                                    colorTag = PduSectionColor.MAGENTA,
+                                                    spec = PduFieldCatalog.specFor("TP-MR", decoded.rawHex)
+                                                )
+                                            )
+                                        }
+                                        decoded.sections.forEach { sec ->
+                                            add(
+                                                PduRowData(
+                                                    field = sec.label,
+                                                    pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
+                                                    decodedValue = sec.value,
+                                                    colorTag = sec.color,
+                                                    spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
+                                                )
+                                            )
+                                        }
                                     }
                                 }
-                                val fullTableText = remember(rows, decoded) {
+                                val fullTableText = remember(rows, decoded, entry.messageBody, sentHex) {
                                     buildString {
                                         appendLine("Field\tPDU Slice\tDecoded\tStatus")
+                                        if (entry.messageBody.isNotBlank()) {
+                                            appendLine("SENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}\t${decoded.statusLabel}")
+                                        }
                                         rows.forEach {
                                             appendLine("${it.field}\t${it.pduSlice}\t${it.decodedValue}\t${decoded.statusLabel}")
                                         }
@@ -694,6 +730,9 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                 color = badgeColor
                                             )
                                             Text("To: ${entry.destination}", style = MaterialTheme.typography.labelSmall)
+                                            if (entry.messageBody.isNotBlank()) {
+                                                Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
+                                            }
                                         }
                                     }
                                     StatusPill(entry.statusBadge, badgeColor)

@@ -21,6 +21,10 @@ data class SmsRecord(
 object SmsRepository {
     private const val PREFS_NAME = "ultimate_trash_store"
     private const val KEY_TRASH = "items_json"
+    private const val KEY_HIDDEN = "hidden_keys_json"
+
+    private fun recordKey(r: SmsRecord): String =
+        "${r.type}|${r.id}|${r.dateMs}|${r.address.trim()}|${r.body.hashCode()}"
 
     private fun loadTrashItems(context: Context): MutableList<SmsRecord> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -63,10 +67,45 @@ object SmsRepository {
             .apply()
     }
 
-    fun moveToTrash(context: Context, record: SmsRecord, folderIndex: Int) {
+    private fun loadHiddenKeys(context: Context): MutableSet<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_HIDDEN, null) ?: return mutableSetOf()
+        return runCatching {
+            val arr = JSONArray(raw)
+            MutableSet<String>(arr.length()).apply {
+                for (i in 0 until arr.length()) add(arr.optString(i, ""))
+            }
+        }.getOrElse { mutableSetOf() }
+    }
+
+    private fun saveHiddenKeys(context: Context, keys: Set<String>) {
+        val arr = JSONArray()
+        keys.forEach { arr.put(it) }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HIDDEN, arr.toString())
+            .apply()
+    }
+
+    fun moveToTrash(context: Context, record: SmsRecord, folderIndex: Int): Boolean {
+        val normalizedType = when (folderIndex) {
+            0 -> Telephony.Sms.MESSAGE_TYPE_INBOX
+            1 -> Telephony.Sms.MESSAGE_TYPE_OUTBOX
+            2 -> Telephony.Sms.MESSAGE_TYPE_SENT
+            else -> if (record.type != 0) record.type else Telephony.Sms.MESSAGE_TYPE_INBOX
+        }
+        val trashedRecord = record.copy(type = normalizedType)
+
         val current = loadTrashItems(context)
-        current.add(0, record)
+        current.removeAll { recordKey(it) == recordKey(trashedRecord) }
+        current.add(0, trashedRecord)
         saveTrashItems(context, current)
+
+        // Always mark hidden locally so Inbox/Outbox/Sent immediately reflect deletion even if
+        // Telephony provider rejects delete (e.g., not default SMS app or OEM restrictions).
+        val hidden = loadHiddenKeys(context)
+        hidden.add(recordKey(trashedRecord))
+        saveHiddenKeys(context, hidden)
 
         if (folderIndex != 3 && record.id > 0L) {
             val baseUri = when (folderIndex) {
@@ -75,17 +114,32 @@ object SmsRepository {
                 2 -> Telephony.Sms.Sent.CONTENT_URI
                 else -> Telephony.Sms.CONTENT_URI
             }
-            runCatching {
+            val deleted = runCatching {
                 context.contentResolver.delete(ContentUris.withAppendedId(baseUri, record.id), null, null)
+            }.getOrDefault(0)
+            if (deleted <= 0) {
+                runCatching {
+                    context.contentResolver.delete(
+                        Telephony.Sms.CONTENT_URI,
+                        "${Telephony.Sms._ID}=?",
+                        arrayOf(record.id.toString())
+                    )
+                }
             }
         }
+        return true
     }
 
     fun restoreFromTrash(context: Context, record: SmsRecord): Boolean {
         val current = loadTrashItems(context)
-        val removed = current.removeAll { it.id == record.id && it.dateMs == record.dateMs }
+        val key = recordKey(record)
+        val removed = current.removeAll { recordKey(it) == key || (it.id == record.id && it.dateMs == record.dateMs) }
         if (!removed) return false
         saveTrashItems(context, current)
+
+        val hidden = loadHiddenKeys(context)
+        hidden.remove(key)
+        saveHiddenKeys(context, hidden)
 
         val targetUri = when (record.type) {
             Telephony.Sms.MESSAGE_TYPE_SENT -> Telephony.Sms.Sent.CONTENT_URI
@@ -105,7 +159,7 @@ object SmsRepository {
     fun editMessage(context: Context, record: SmsRecord, folderIndex: Int, newBody: String): Boolean {
         if (folderIndex == 3) {
             val current = loadTrashItems(context)
-            val idx = current.indexOfFirst { it.id == record.id && it.dateMs == record.dateMs }
+            val idx = current.indexOfFirst { recordKey(it) == recordKey(record) || (it.id == record.id && it.dateMs == record.dateMs) }
             if (idx < 0) return false
             current[idx] = current[idx].copy(body = newBody)
             saveTrashItems(context, current)
@@ -126,15 +180,27 @@ object SmsRepository {
     }
 
     fun deletePermanently(context: Context, record: SmsRecord) {
-        val updated = loadTrashItems(context).filterNot { it.id == record.id && it.dateMs == record.dateMs }
-        saveTrashItems(context, updated)
+        val targetKey = recordKey(record)
+        val current = loadTrashItems(context)
+        val idx = current.indexOfFirst { recordKey(it) == targetKey }
+        if (idx >= 0) {
+            current.removeAt(idx)
+        } else {
+            current.removeAll { it.id == record.id && it.dateMs == record.dateMs && it.subscriptionId == record.subscriptionId }
+        }
+        saveTrashItems(context, current)
+
+        val hidden = loadHiddenKeys(context)
+        hidden.remove(targetKey)
+        saveHiddenKeys(context, hidden)
     }
 
     fun loadFolder(context: Context, folderIndex: Int, subscriptionId: Int): List<SmsRecord> {
         if (folderIndex == 3) {
-            return loadTrashItems(context).filter {
-                subscriptionId < 0 || it.subscriptionId < 0 || it.subscriptionId == subscriptionId
-            }
+            val items = loadTrashItems(context)
+            if (subscriptionId < 0) return items
+            // Strict SIM match so -1/unset records don't leak across SIM 1 and SIM 2 trash.
+            return items.filter { it.subscriptionId == subscriptionId }
         }
         val uri: Uri = when (folderIndex) {
             0 -> Telephony.Sms.Inbox.CONTENT_URI
@@ -151,6 +217,7 @@ object SmsRepository {
             Telephony.Sms.TYPE,
             Telephony.Sms.STATUS
         )
+        val hidden = loadHiddenKeys(context)
         val out = mutableListOf<SmsRecord>()
         runCatching {
             context.contentResolver.query(
@@ -170,17 +237,18 @@ object SmsRepository {
                 while (cursor.moveToNext()) {
                     val rowSub = if (subIdx >= 0) cursor.getInt(subIdx) else -1
                     if (subscriptionId < 0 || rowSub < 0 || rowSub == subscriptionId) {
-                        out.add(
-                            SmsRecord(
-                                id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L,
-                                address = if (addrIdx >= 0) cursor.getString(addrIdx) ?: "" else "",
-                                body = if (bodyIdx >= 0) cursor.getString(bodyIdx) ?: "" else "",
-                                dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L,
-                                subscriptionId = rowSub,
-                                type = if (typeIdx >= 0) cursor.getInt(typeIdx) else 0,
-                                status = if (statIdx >= 0) cursor.getInt(statIdx) else -1
-                            )
+                        val rec = SmsRecord(
+                            id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L,
+                            address = if (addrIdx >= 0) cursor.getString(addrIdx) ?: "" else "",
+                            body = if (bodyIdx >= 0) cursor.getString(bodyIdx) ?: "" else "",
+                            dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L,
+                            subscriptionId = rowSub,
+                            type = if (typeIdx >= 0) cursor.getInt(typeIdx) else 0,
+                            status = if (statIdx >= 0) cursor.getInt(statIdx) else -1
                         )
+                        if (!hidden.contains(recordKey(rec))) {
+                            out.add(rec)
+                        }
                     }
                 }
             }
