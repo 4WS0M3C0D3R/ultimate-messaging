@@ -362,8 +362,7 @@ private fun UltimateMessagingShell(
                         releaseTag = release.tagName,
                         assetName = release.apkAssetName,
                         launchInstaller = true,
-                        forDowngrade = false,
-                        respectPolicy = false
+                        forDowngrade = false
                     )
                 }) {
                     Text("Download & Install")
