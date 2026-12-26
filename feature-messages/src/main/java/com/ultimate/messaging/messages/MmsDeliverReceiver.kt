@@ -37,7 +37,7 @@ class MmsDeliverReceiver : BroadcastReceiver() {
             return ParsedMmsMeta("m-notification-ind", "", "", "")
         }
         val ascii = String(bytes, Charsets.ISO_8859_1)
-        val urlMatch = Regex("https?://[^\x00-\x1F\x7F\s]+").find(ascii)?.value.orEmpty()
+        val urlMatch = Regex("""https?://[^\x00-\x1F\x7F\s]+""").find(ascii)?.value.orEmpty()
         val msgType = when {
             bytes.any { it == 0x8C.toByte() } && urlMatch.isNotEmpty() -> "m-notification-ind"
             bytes.any { it == 0x86.toByte() } -> "m-delivery-ind"

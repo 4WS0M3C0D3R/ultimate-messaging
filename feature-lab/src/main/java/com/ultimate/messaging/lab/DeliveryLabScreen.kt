@@ -79,8 +79,8 @@ private fun escapeJson(value: String): String = buildString(value.length + 8) {
     append('"')
     for (ch in value) {
         when (ch) {
-            '\' -> append("\\")
-            '"' -> append("\"")
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
             '\n' -> append("\\n")
             '\r' -> append("\\r")
             '\t' -> append("\\t")
