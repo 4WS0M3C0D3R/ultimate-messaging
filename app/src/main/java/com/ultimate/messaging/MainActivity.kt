@@ -52,10 +52,11 @@ import com.ultimate.messaging.privileged.PrivilegedModuleScreen
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
 import com.ultimate.messaging.ui.UltimateTheme
+import com.ultimate.messaging.pdu.DeliveryLabPersistence
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState))
+        super.onCreate(savedInstanceState)
         DeliveryLabPersistence.init(applicationContext)
         setContent {
             val context = LocalContext.current
@@ -186,7 +187,7 @@ private fun LockGateScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Rounded.Fingerprint, contentDescription = null)
-                    Text("Unlock with Fingerprint / Face", modifier = Modifier.padding(start = 8.dp))
+                    //Text("Unlock with Fingerprint / Face", modifier = Modifier.padding(start = 8.dp))
                 }
             }
 

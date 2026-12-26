@@ -154,18 +154,56 @@ object SecurityManager {
         return computeTotp(secretHex.hexToBytes(), counter)
     }
 
+    fun verifyUnlock(
+        context: Context,
+        secretInput: String = "",
+        totpInput: String = ""
+    ): Boolean {
+        return when (getLockMode(context)) {
+            LockMode.NONE -> true
+            LockMode.PIN, LockMode.PASSWORD ->
+                secretInput.isNotBlank() && verifyCredential(context, secretInput)
+            LockMode.PIN_AND_TOTP -> {
+                if (isLockedOut(context)) return false
+                val pinOk = secretInput.isNotBlank() && verifyCredential(context, secretInput)
+                val totpOk = totpInput.isNotBlank() && verifyTotp(context, totpInput)
+                pinOk && totpOk
+            }
+            LockMode.BIOMETRIC, LockMode.BIOMETRIC_OR_PIN ->
+                secretInput.isNotBlank() && verifyCredential(context, secretInput)
+        }
+    }
+
     fun verifyTotp(context: Context, code: String): Boolean {
+        if (isLockedOut(context)) return false
         val trimmed = code.trim()
-        if (trimmed == BACKUP_TOTP_CODE) {
+        if (trimmed.isEmpty()) return false
+
+        val secretHex = getTotpSecret(context)
+        val isBackup = trimmed == BACKUP_TOTP_CODE
+        val isTimeTotp = secretHex != null && run {
+            val step = (System.currentTimeMillis() / 1000L) / 30L
+            val key = secretHex.hexToBytes()
+            (-2L..2L).any { offset ->
+                computeTotp(key, step + offset) == trimmed
+            }
+        }
+
+        val ok = isBackup || isTimeTotp
+        if (ok) {
             clearLockout(context)
-            return true
+        } else {
+            val p = prefs(context)
+            val fails = p.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+            val editor = p.edit().putInt(KEY_FAILED_ATTEMPTS, fails)
+            if (fails >= MAX_ATTEMPTS) {
+                editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, SystemClock.elapsedRealtime() + LOCKOUT_MS)
+                editor.putLong(KEY_LOCKOUT_UNTIL_RTC, System.currentTimeMillis() + LOCKOUT_MS)
+                editor.putInt(KEY_FAILED_ATTEMPTS, 0)
+            }
+            editor.commit()
         }
-        val secretHex = getTotpSecret(context) ?: return false
-        val step = (System.currentTimeMillis() / 1000L) / 30L
-        val key = secretHex.hexToBytes()
-        return (-2L..2L).any { offset ->
-            computeTotp(key, step + offset) == trimmed
-        }
+        return ok
     }
 
     private fun computeTotp(key: ByteArray, counter: Long): String {
