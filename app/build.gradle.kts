@@ -19,37 +19,40 @@ android {
 
     signingConfigs {
         create("ciRelease") {
-            val storePath = System.getenv("KEYSTORE_PATH")
-            if (!storePath.isNullOrBlank() && file(storePath).exists()) {
-                storeFile = file(storePath)
+            val envStorePath = System.getenv("KEYSTORE_PATH")
+            val propStorePath = providers.gradleProperty("ultimateStoreFile").orNull
+            val resolvedPath = envStorePath?.takeIf { it.isNotBlank() } ?: propStorePath
+
+            if (!resolvedPath.isNullOrBlank() && file(resolvedPath).exists()) {
+                storeFile = file(resolvedPath)
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
+                    ?: providers.gradleProperty("ultimateStorePassword").orNull
                 keyAlias = System.getenv("KEY_ALIAS")
+                    ?: providers.gradleProperty("ultimateKeyAlias").orNull
                 keyPassword = System.getenv("KEY_PASSWORD")
+                    ?: providers.gradleProperty("ultimateKeyPassword").orNull
             }
         }
     }
 
-    signingConfigs {
-        getByName("debug") {
-            val storePath = providers.gradleProperty("ultimateStoreFile").orNull
-            if (storePath != null) {
-                storeFile = file(storePath)
-                storePassword = providers.gradleProperty("ultimateStorePassword").orNull
-                keyAlias = providers.gradleProperty("ultimateKeyAlias").orNull
-                keyPassword = providers.gradleProperty("ultimateKeyPassword").orNull
-            }
-        }
-    }
     buildTypes {
+        val isCi = System.getenv("CI") == "true"
+        val ciSigning = signingConfigs.getByName("ciRelease")
+
         getByName("debug") {
-            // Keeps same applicationId and signature when building locally or in CI
             isMinifyEnabled = false
+            if (ciSigning.storeFile != null) {
+                signingConfig = ciSigning
+            } else if (isCi) {
+                throw GradleException("CI build missing valid ciRelease keystore configuration")
+            }
         }
         getByName("release") {
             isMinifyEnabled = false
-            val ciSigning = signingConfigs.getByName("ciRelease")
             if (ciSigning.storeFile != null) {
                 signingConfig = ciSigning
+            } else if (isCi) {
+                throw GradleException("CI build missing valid ciRelease keystore configuration")
             }
         }
     }
