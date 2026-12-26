@@ -102,10 +102,9 @@ private fun escapeJson(value: String): String = buildString(value.length + 8) {
         when (ch) {
             '\' -> append("\\")
             '"' -> append("\"")
-            '
-' -> append("\n")
-            '' -> append("\r")
-            '	' -> append("\t")
+            '\n' -> append("\n")
+            '\r' -> append("\r")
+            '\t' -> append("\t")
             else -> append(ch)
         }
     }
@@ -183,9 +182,9 @@ private fun FieldReferenceSection(
     val sectionKey = "ref_${title.replace(" ", "_")}"
     val tableText = remember(specs) {
         buildString {
-            appendLine("Field	Size/Type	Sample	Spec")
+            appendLine("Field\tSize/Type\tSample\tSpec")
             specs.forEach {
-                appendLine("${it.key}	${it.hexSlice}	${it.sampleValue}	${it.specRef}")
+                appendLine("${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}")
             }
         }
     }
@@ -261,7 +260,7 @@ private fun FieldReferenceSection(
                     CopyStatusIcon(
                         copied = copiedKeys["$rowKey:all"] == true,
                         desc = "Copy row",
-                        onClick = { onCopy("$rowKey:all", "Row", "${spec.key}	${spec.hexSlice}	${spec.sampleValue}	${spec.description}") },
+                        onClick = { onCopy("$rowKey:all", "Row", "${spec.key}\t${spec.hexSlice}\t${spec.sampleValue}\t${spec.description}") },
                         modifier = Modifier.weight(0.14f)
                     )
                 }
@@ -415,39 +414,32 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 val chosen = captured.filter { selected[it.id] == true }
                                 val targetList = if (chosen.isNotEmpty()) chosen else filteredReports
                                 when (exportFormat) {
-                                    ExportFormat.TSV -> targetList.joinToString("
-
-") { entry ->
+                                    ExportFormat.TSV -> targetList.joinToString("\n\n") { entry ->
                                         val hex = entry.rawPduHex
                                         if (!hex.isNullOrBlank()) {
                                             val r = StatusReportDecoder.decodeHex(hex)
                                             buildString {
                                                 appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef}")
                                                 r.sections.forEach {
-                                                    appendLine("${it.label}	${PduFieldCatalog.sliceFor(it.label, r.rawHex)}	${it.value}")
+                                                    appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex)}\t${it.value}")
                                                 }
-                                                append("RAW_PDU	${r.rawHex}")
+                                                append("RAW_PDU\t${r.rawHex}")
                                             }
                                         } else {
-                                            "To: ${entry.destination}
-Body: ${entry.messageBody}
-Status: Pending PDU callback"
+                                            "To: ${entry.destination}\nBody: ${entry.messageBody}\nStatus: Pending PDU callback"
                                         }
                                     }
-                                    ExportFormat.JSON -> targetList.joinToString(prefix = "[
-", postfix = "
-]", separator = ",
-") { entry ->
+                                    ExportFormat.JSON -> targetList.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") { entry ->
                                         val hex = entry.rawPduHex
                                         if (!hex.isNullOrBlank()) {
                                             val r = StatusReportDecoder.decodeHex(hex)
                                             val fieldsJson = r.sections.joinToString(prefix = "[", postfix = "]") { sec ->
                                                 val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex)
-                                                "{"field":${escapeJson(sec.label)},"slice":${escapeJson(slice)},"value":${escapeJson(sec.value)}}"
+                                                "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
                                             }
-                                            "{"id":${entry.id},"to":${escapeJson(entry.destination)},"status":${escapeJson(r.statusLabel)},"msgRef":${entry.messageRef},"rawPdu":${escapeJson(r.rawHex)},"fields":$fieldsJson}"
+                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${entry.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
                                         } else {
-                                            "{"id":${entry.id},"to":${escapeJson(entry.destination)},"body":${escapeJson(entry.messageBody)},"status":"PENDING"}"
+                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"body\":${escapeJson(entry.messageBody)},\"status\":\"PENDING\"}"
                                         }
                                     }
                                 }
@@ -455,42 +447,32 @@ Status: Pending PDU callback"
                             LabProtocol.SMS_DELIVER -> {
                                 if (smsDelivers.isNotEmpty()) {
                                     when (exportFormat) {
-                                        ExportFormat.TSV -> smsDelivers.joinToString("
-") {
-                                            "${it.id}	${it.originator}	${it.subscriptionId}	${it.rawPduHex}	${it.body}"
+                                        ExportFormat.TSV -> smsDelivers.joinToString("\n") {
+                                            "${it.id}\t${it.originator}\t${it.subscriptionId}\t${it.rawPduHex}\t${it.body}"
                                         }
-                                        ExportFormat.JSON -> smsDelivers.joinToString(prefix = "[
-", postfix = "
-]", separator = ",
-") {
-                                            "{"id":${it.id},"origin":${escapeJson(it.originator)},"subId":${it.subscriptionId},"pdu":${escapeJson(it.rawPduHex)},"body":${escapeJson(it.body)}}"
+                                        ExportFormat.JSON -> smsDelivers.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
+                                            "{\"id\":${it.id},\"origin\":${escapeJson(it.originator)},\"subId\":${it.subscriptionId},\"pdu\":${escapeJson(it.rawPduHex)},\"body\":${escapeJson(it.body)}}"
                                         }
                                     }
                                 } else {
-                                    PduFieldCatalog.incomingSmsDeliverSpecs.joinToString("
-") {
-                                        "${it.key}	${it.hexSlice}	${it.sampleValue}	${it.specRef}"
+                                    PduFieldCatalog.incomingSmsDeliverSpecs.joinToString("\n") {
+                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
                                     }
                                 }
                             }
                             LabProtocol.MMS -> {
                                 if (mmsEvents.isNotEmpty()) {
                                     when (exportFormat) {
-                                        ExportFormat.TSV -> mmsEvents.joinToString("
-") {
-                                            "${it.id}	${it.messageType}	${it.transactionId}	${it.sizeBytes}	${it.contentLocation}"
+                                        ExportFormat.TSV -> mmsEvents.joinToString("\n") {
+                                            "${it.id}\t${it.messageType}\t${it.transactionId}\t${it.sizeBytes}\t${it.contentLocation}"
                                         }
-                                        ExportFormat.JSON -> mmsEvents.joinToString(prefix = "[
-", postfix = "
-]", separator = ",
-") {
-                                            "{"id":${it.id},"type":${escapeJson(it.messageType)},"txId":${escapeJson(it.transactionId)},"size":${it.sizeBytes},"url":${escapeJson(it.contentLocation)}}"
+                                        ExportFormat.JSON -> mmsEvents.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
+                                            "{\"id\":${it.id},\"type\":${escapeJson(it.messageType)},\"txId\":${escapeJson(it.transactionId)},\"size\":${it.sizeBytes},\"url\":${escapeJson(it.contentLocation)}}"
                                         }
                                     }
                                 } else {
-                                    PduFieldCatalog.incomingMmsSpecs.joinToString("
-") {
-                                        "${it.key}	${it.hexSlice}	${it.sampleValue}	${it.specRef}"
+                                    PduFieldCatalog.incomingMmsSpecs.joinToString("\n") {
+                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
                                     }
                                 }
                             }
@@ -663,8 +645,7 @@ Status: Pending PDU callback"
                                             triggerCopy(
                                                 "$cardKey:pending",
                                                 "Sent Record",
-                                                "To: ${entry.destination}
-Body: ${entry.messageBody}"
+                                                "To: ${entry.destination}\nBody: ${entry.messageBody}"
                                             )
                                         }
                                     )
@@ -684,11 +665,11 @@ Body: ${entry.messageBody}"
                                 }
                                 val fullTableText = remember(rows, decoded) {
                                     buildString {
-                                        appendLine("Field	PDU Slice	Decoded	Status")
+                                        appendLine("Field\tPDU Slice\tDecoded\tStatus")
                                         rows.forEach {
-                                            appendLine("${it.field}	${it.pduSlice}	${it.decodedValue}	${decoded.statusLabel}")
+                                            appendLine("${it.field}\t${it.pduSlice}\t${it.decodedValue}\t${decoded.statusLabel}")
                                         }
-                                        append("RAW_PDU	${decoded.rawHex}	${decoded.statusLabel}")
+                                        append("RAW_PDU\t${decoded.rawHex}\t${decoded.statusLabel}")
                                     }
                                 }
 
@@ -769,7 +750,7 @@ Body: ${entry.messageBody}"
                                         CopyStatusIcon(
                                             copied = copiedKeys["$rowKey:all"] == true,
                                             desc = "Copy row",
-                                            onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}	${row.pduSlice}	${row.decodedValue}") },
+                                            onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t${row.decodedValue}") },
                                             modifier = Modifier.weight(0.14f)
                                         )
                                     }
