@@ -25,12 +25,13 @@
 
     <application
         android:allowBackup="false"
-        android:label="ULTIMATE MESSAGING"
+        android:label="@string/app_name_with_version"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
         <activity
             android:name=".MainActivity"
+            android:label="@string/app_name"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -59,7 +60,7 @@
             android:name="com.ultimate.messaging.messages.MmsDeliverReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_WAP_PUSH">
-            <intent-filter>
+            <intent-filter android:priority="999">
                 <action android:name="android.provider.Telephony.WAP_PUSH_DELIVER" />
                 <data android:mimeType="application/vnd.wap.mms-message" />
             </intent-filter>
@@ -93,8 +94,8 @@
             android:name="com.ultimate.messaging.messages.SmsStatusReceiver"
             android:exported="false">
             <intent-filter>
-                <action android:name="com.ultimate.messaging.SMS_SENT" />
-                <action android:name="com.ultimate.messaging.SMS_DELIVERED" />
+                <action android:name="android.intent.action.SMS_SENT" />
+                <action android:name="android.intent.action.SMS_DELIVERED" />
             </intent-filter>
         </receiver>
     </application>
