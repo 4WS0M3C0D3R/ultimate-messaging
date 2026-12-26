@@ -40,7 +40,7 @@ jobs:
             echo "RESOLVED_KEYSTORE_PATH=/tmp/ci-release.jks" >> "$GITHUB_ENV"
           fi
 
-        - name: Resolve release version from tag or run
+      - name: Resolve release version from tag or run
           id: version
           env:
             GITHUB_REF_NAME: ${{ github.ref_name }}
