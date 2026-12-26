@@ -13,15 +13,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,10 +47,11 @@ import com.ultimate.messaging.security.SecurityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private enum class UpdateState { IDLE, CHECKING, UPDATE_AVAILABLE, UP_TO_DATE }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AboutUpdatesScreen(
     modifier: Modifier = Modifier,
@@ -56,13 +64,27 @@ fun AboutUpdatesScreen(
     val scope = rememberCoroutineScope()
     var updateState by remember { mutableStateOf(UpdateState.IDLE) }
     var updateMessage by remember { mutableStateOf("Tap to check GitHub Releases") }
-    var apkUrl by remember { mutableStateOf<String?>(null) }
+    var releases by remember { mutableStateOf<List<ReleaseAssetOption>>(emptyList()) }
+    var selectedRelease by remember { mutableStateOf<ReleaseAssetOption?>(null) }
+    var dropdownExpanded by remember { mutableStateOf(false) }
+    var cachedDowngradeApk by remember { mutableStateOf<File?>(null) }
+    var showDowngradeDialog by remember { mutableStateOf(false) }
     var isDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableIntStateOf(0) }
 
     var lockMode by remember { mutableStateOf(SecurityManager.getLockMode(context)) }
     var pinInput by remember { mutableStateOf("") }
     var totpCode by remember { mutableStateOf(SecurityManager.currentTotpCode(context).orEmpty()) }
+
+    val currentClean = versionName.removePrefix("v").trim()
+    val selectedRelation = selectedRelease?.let { rel ->
+        val relClean = rel.tagName.removePrefix("v").trim()
+        when {
+            relClean == currentClean -> "Current"
+            GitHubReleaseUpdater.compareSemverDesc(rel.tagName, "v$currentClean") < 0 -> "Upgrade"
+            else -> "Downgrade"
+        }
+    }
 
     val buttonColor = when (updateState) {
         UpdateState.CHECKING -> Color(0xFFFFC107)         // Yellow
@@ -79,6 +101,54 @@ fun AboutUpdatesScreen(
     }
 
     val repoUrl = "https://github.com/$repoSlug"
+
+    if (showDowngradeDialog && selectedRelease != null) {
+        val target = selectedRelease!!
+        AlertDialog(
+            onDismissRequest = { showDowngradeDialog = false },
+            title = { Text("Downgrade to ${target.tagName}?") },
+            text = {
+                Text(
+                    "Android blocks in-place downgrades. This will download ${target.apkAssetName} " +
+                        "to cache first, then open uninstall so you can install the older build."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showDowngradeDialog = false
+                    isDownloading = true
+                    downloadProgress = 0
+                    updateMessage = "Downloading ${target.tagName} for downgrade..."
+                    scope.launch {
+                        val res = InAppUpdateInstaller.downloadAndInstallReleaseApk(
+                            context = context,
+                            assetDownloadUrl = target.apkDownloadUrl,
+                            releaseTag = target.tagName,
+                            assetName = target.apkAssetName,
+                            launchInstaller = false,
+                            onProgress = { pct ->
+                                downloadProgress = pct
+                                updateMessage = "Downloading ${target.tagName}: $pct%"
+                            }
+                        )
+                        isDownloading = false
+                        res.onSuccess { file ->
+                            cachedDowngradeApk = file
+                            updateMessage = "Cached ${file.name} — uninstalling current build..."
+                            InAppUpdateInstaller.uninstallApp(context)
+                        }.onFailure { err ->
+                            updateMessage = "Download failed: ${err.message ?: "error"}"
+                        }
+                    }
+                }) {
+                    Text("Download & Uninstall")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDowngradeDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -109,18 +179,25 @@ fun AboutUpdatesScreen(
                 updateMessage = "Checking $repoSlug..."
                 scope.launch {
                     try {
-                        val res = withContext(Dispatchers.IO) {
-                            GitHubReleaseUpdater.fetchLatestRelease(repoSlug)
+                        val fetched = withContext(Dispatchers.IO) {
+                            GitHubReleaseUpdater.fetchAllReleases(repoSlug)
                         }
-                        val latestClean = res.latestTag.removePrefix("v").trim()
-                        val currentClean = versionName.removePrefix("v").trim()
-                        if (latestClean.isNotEmpty() && latestClean != currentClean) {
-                            updateState = UpdateState.UPDATE_AVAILABLE
-                            updateMessage = "New release: ${res.latestTag}"
-                            apkUrl = res.apkDownloadUrl
+                        releases = fetched
+                        val defaultPick = fetched.firstOrNull {
+                            it.tagName.removePrefix("v").trim() != currentClean
+                        } ?: fetched.firstOrNull()
+                        selectedRelease = defaultPick
+                        cachedDowngradeApk = null
+
+                        if (fetched.isNotEmpty()) {
+                            val hasNewer = fetched.any {
+                                GitHubReleaseUpdater.compareSemverDesc(it.tagName, "v$currentClean") < 0
+                            }
+                            updateState = if (hasNewer) UpdateState.UPDATE_AVAILABLE else UpdateState.UP_TO_DATE
+                            updateMessage = "Found ${fetched.size} release(s). Selected: ${defaultPick?.tagName}"
                         } else {
                             updateState = UpdateState.UP_TO_DATE
-                            updateMessage = "Latest version installed (v$versionName)"
+                            updateMessage = "No release APKs found"
                         }
                     } catch (e: Exception) {
                         updateState = UpdateState.UP_TO_DATE
@@ -133,21 +210,72 @@ fun AboutUpdatesScreen(
         }
         Text(updateMessage, style = MaterialTheme.typography.bodySmall)
 
-        if (updateState == UpdateState.UPDATE_AVAILABLE && !apkUrl.isNullOrBlank()) {
+        if (releases.isNotEmpty() && selectedRelease != null) {
+            val active = selectedRelease!!
+            ExposedDropdownMenuBox(
+                expanded = dropdownExpanded,
+                onExpandedChange = { if (!isDownloading) dropdownExpanded = it }
+            ) {
+                OutlinedTextField(
+                    value = "${active.tagName} (${selectedRelation ?: "Release"})",
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Choose Release Version") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dropdownExpanded) },
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth()
+                )
+                ExposedDropdownMenu(
+                    expanded = dropdownExpanded,
+                    onDismissRequest = { dropdownExpanded = false }
+                ) {
+                    releases.forEach { rel ->
+                        val relClean = rel.tagName.removePrefix("v").trim()
+                        val tagKind = when {
+                            relClean == currentClean -> "Current"
+                            GitHubReleaseUpdater.compareSemverDesc(rel.tagName, "v$currentClean") < 0 -> "Upgrade"
+                            else -> "Downgrade"
+                        }
+                        DropdownMenuItem(
+                            text = { Text("${rel.tagName} • $tagKind • ${rel.apkAssetName}") },
+                            onClick = {
+                                selectedRelease = rel
+                                cachedDowngradeApk = null
+                                dropdownExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            val actionLabel = when {
+                isDownloading -> "Downloading ($downloadProgress%)..."
+                selectedRelation == "Downgrade" -> "Downgrade to ${active.tagName}"
+                selectedRelation == "Current" -> "Reinstall ${active.tagName}"
+                else -> "Download & Install ${active.tagName}"
+            }
+
             Button(
                 enabled = !isDownloading,
                 onClick = {
-                    val targetUrl = apkUrl ?: return@Button
+                    if (selectedRelation == "Downgrade") {
+                        showDowngradeDialog = true
+                        return@Button
+                    }
                     isDownloading = true
                     downloadProgress = 0
-                    updateMessage = "Downloading APK in-app..."
+                    updateMessage = "Downloading ${active.tagName}..."
                     scope.launch {
                         val result = InAppUpdateInstaller.downloadAndInstallReleaseApk(
                             context = context,
-                            assetDownloadUrl = targetUrl,
+                            assetDownloadUrl = active.apkDownloadUrl,
+                            releaseTag = active.tagName,
+                            assetName = active.apkAssetName,
+                            launchInstaller = true,
                             onProgress = { pct ->
                                 downloadProgress = pct
-                                updateMessage = "Downloading APK: $pct%"
+                                updateMessage = "Downloading ${active.tagName}: $pct%"
                             }
                         )
                         isDownloading = false
@@ -159,7 +287,15 @@ fun AboutUpdatesScreen(
                     }
                 }
             ) {
-                Text(if (isDownloading) "Installing ($downloadProgress%)..." else "Download & Install APK")
+                Text(actionLabel)
+            }
+
+            cachedDowngradeApk?.let { apk ->
+                if (apk.exists()) {
+                    OutlinedButton(onClick = { InAppUpdateInstaller.installApk(context, apk) }) {
+                        Text("Install Cached ${active.tagName} APK")
+                    }
+                }
             }
 
             if (isDownloading) {
