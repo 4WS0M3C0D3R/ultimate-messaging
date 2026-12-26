@@ -72,9 +72,12 @@ object SmsRepository {
         val raw = prefs.getString(KEY_HIDDEN, null) ?: return mutableSetOf()
         return runCatching {
             val arr = JSONArray(raw)
-            MutableSet<String>(arr.length()).apply {
-                for (i in 0 until arr.length()) add(arr.optString(i, ""))
+            val set = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "")
+                if (item.isNotEmpty()) set.add(item)
             }
+            set
         }.getOrElse { mutableSetOf() }
     }
 
@@ -101,8 +104,6 @@ object SmsRepository {
         current.add(0, trashedRecord)
         saveTrashItems(context, current)
 
-        // Always mark hidden locally so Inbox/Outbox/Sent immediately reflect deletion even if
-        // Telephony provider rejects delete (e.g., not default SMS app or OEM restrictions).
         val hidden = loadHiddenKeys(context)
         hidden.add(recordKey(trashedRecord))
         saveHiddenKeys(context, hidden)
@@ -199,7 +200,6 @@ object SmsRepository {
         if (folderIndex == 3) {
             val items = loadTrashItems(context)
             if (subscriptionId < 0) return items
-            // Strict SIM match so -1/unset records don't leak across SIM 1 and SIM 2 trash.
             return items.filter { it.subscriptionId == subscriptionId }
         }
         val uri: Uri = when (folderIndex) {
