@@ -16,7 +16,7 @@ android {
         versionName = "1.4.5"
         buildConfigField("String", "GITHUB_REPO", "\"4WS0M3C0D3R/ultimate-messaging\"")
         resValue("string", "app_name", "ULTIMATE MESSAGING")
-resValue("string", "app_name_with_version", "ULTIMATE MESSAGING v${versionName}")
+        resValue("string", "app_name_with_version", "ULTIMATE MESSAGING v${versionName}")
     }
 
     signingConfigs {
@@ -107,8 +107,3 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.core:core-ktx:1.15.0")
 }
-```[span_2](start_span)[span_2](end_span)
-
-### Quick Checks Before Pushing
-* Remove any `<string name="app_name">` entry in `app/src/main/res/values/strings.xml` (or any feature module `strings.xml`) so merged resources don't collide.
-* Note that `applicationVariants.all` is still using the legacy variant API; it works on AGP 8.x for renaming `Ultimate_Messaging_v${versionName}.apk`, so you don't need to touch it unless you're upgrading to a newer AGP that deprecates it[span_3](start_span)[span_3](end_span).
