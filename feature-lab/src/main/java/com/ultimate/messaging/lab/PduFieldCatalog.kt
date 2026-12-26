@@ -1,15 +1,227 @@
 package com.ultimate.messaging.lab
 
+enum class LabProtocol(val label: String) {
+    STATUS_REPORT("Status Report"),
+    SMS_DELIVER("Incoming SMS"),
+    MMS("Incoming MMS")
+}
+
 data class PduFieldSpec(
     val key: String,
     val title: String,
     val hexSlice: String,
     val description: String,
-    val specRef: String
+    val specRef: String,
+    val protocol: LabProtocol = LabProtocol.STATUS_REPORT,
+    val sampleValue: String = ""
 )
 
 object PduFieldCatalog {
     private val whitespaceRegex = Regex("\\s+")
+
+    val incomingSmsDeliverSpecs: List<PduFieldSpec> = listOf(
+        PduFieldSpec(
+            key = "SCA",
+            title = "Service Centre Address (SCA)",
+            hexSlice = "0791...",
+            description = "Length byte + Type-of-Address (0x91 international E.164) + BCD-swapped SMSC digits.",
+            specRef = "3GPP TS 23.040 §9.2.3.1 / TS 24.011",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "+91XXXXXXXXXX"
+        ),
+        PduFieldSpec(
+            key = "TP-MTI",
+            title = "Message Type Indicator",
+            hexSlice = "octet 0 bits 0–1",
+            description = "00 = SMS-DELIVER (incoming message), 10 = SMS-STATUS-REPORT (delivery report).",
+            specRef = "3GPP TS 23.040 §9.2.3.1",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "00 (SMS-DELIVER)"
+        ),
+        PduFieldSpec(
+            key = "TP-MMS",
+            title = "More Messages to Send",
+            hexSlice = "octet 0 bit 2",
+            description = "0 = more messages are waiting at the SMSC, 1 = no more messages queued.",
+            specRef = "3GPP TS 23.040 §9.2.3.2",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "1"
+        ),
+        PduFieldSpec(
+            key = "TP-SRI",
+            title = "Status Report Indication",
+            hexSlice = "octet 0 bit 5",
+            description = "Indicates whether the sender requested a delivery report for this message.",
+            specRef = "3GPP TS 23.040 §9.2.3.4",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "0"
+        ),
+        PduFieldSpec(
+            key = "TP-UDHI",
+            title = "User Data Header Indicator",
+            hexSlice = "octet 0 bit 6",
+            description = "1 = TP-UD begins with a UDH (concatenated/multipart SMS, port-addressed SMS, WAP push).",
+            specRef = "3GPP TS 23.040 §9.2.3.23",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "0"
+        ),
+        PduFieldSpec(
+            key = "TP-RP",
+            title = "Reply Path",
+            hexSlice = "octet 0 bit 7",
+            description = "1 = reply path is set via the originating SMSC.",
+            specRef = "3GPP TS 23.040 §9.2.3.17",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "0"
+        ),
+        PduFieldSpec(
+            key = "TP-OA",
+            title = "Originating Address",
+            hexSlice = "variable",
+            description = "Address length (semi-octets), TON/NPI byte (0x91 international, 0xD0 alphanumeric), and sender digits/ID.",
+            specRef = "3GPP TS 23.040 §9.2.3.7",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "+91XXXXXXXXXX"
+        ),
+        PduFieldSpec(
+            key = "TP-PID",
+            title = "Protocol Identifier",
+            hexSlice = "1 byte",
+            description = "0x00 = normal SMS, 0x40 = Type 0 (silent/ping), 0x41–0x47 = Replace Short Message.",
+            specRef = "3GPP TS 23.040 §9.2.3.9",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "0x00"
+        ),
+        PduFieldSpec(
+            key = "TP-DCS",
+            title = "Data Coding Scheme",
+            hexSlice = "1 byte",
+            description = "Encoding (GSM-7, 8-bit, UCS-2), Class 0 (Flash SMS), or Message Waiting Indicator (MWI).",
+            specRef = "3GPP TS 23.038 §4",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "0x00 (GSM-7)"
+        ),
+        PduFieldSpec(
+            key = "TP-SCTS",
+            title = "Service Centre Time Stamp",
+            hexSlice = "7 bytes (BCD)",
+            description = "7 semi-octet swapped bytes (YY MM DD HH mm SS TZ) showing when the SMSC received the message.",
+            specRef = "3GPP TS 23.040 §9.2.3.11",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "2026-12-26T11:28:00+05:30"
+        ),
+        PduFieldSpec(
+            key = "TP-UDL",
+            title = "User Data Length",
+            hexSlice = "1 byte",
+            description = "Length of user data in septets (GSM-7) or octets (8-bit / UCS-2).",
+            specRef = "3GPP TS 23.040 §9.2.3.16",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "14"
+        ),
+        PduFieldSpec(
+            key = "TP-UD",
+            title = "User Data Payload",
+            hexSlice = "variable",
+            description = "Optional UDH header followed by the encoded message body.",
+            specRef = "3GPP TS 23.040 §9.2.3.24",
+            protocol = LabProtocol.SMS_DELIVER,
+            sampleValue = "Hello"
+        )
+    )
+
+    val incomingMmsSpecs: List<PduFieldSpec> = listOf(
+        PduFieldSpec(
+            key = "X-Mms-Message-Type",
+            title = "MMS Message Type",
+            hexSlice = "header",
+            description = "Identifies m-notification-ind (initial push), m-retrieve-conf (fetched message), or m-delivery-ind (delivery report).",
+            specRef = "OMA MMS Encapsulation §7.3.30",
+            protocol = LabProtocol.MMS,
+            sampleValue = "m-notification-ind"
+        ),
+        PduFieldSpec(
+            key = "X-Mms-Transaction-ID",
+            title = "Transaction ID",
+            hexSlice = "header (string)",
+            description = "Correlates M-Notification.ind with the subsequent M-Retrieve.conf fetch.",
+            specRef = "OMA MMS Encapsulation §7.3.52",
+            protocol = LabProtocol.MMS,
+            sampleValue = "tx-98a4f1"
+        ),
+        PduFieldSpec(
+            key = "From",
+            title = "Sender Address",
+            hexSlice = "header",
+            description = "Originating phone number (e.g. /TYPE=PLMN) or email address.",
+            specRef = "OMA MMS Encapsulation §7.3.20",
+            protocol = LabProtocol.MMS,
+            sampleValue = "+91XXXXXXXXXX/TYPE=PLMN"
+        ),
+        PduFieldSpec(
+            key = "Subject",
+            title = "Message Subject",
+            hexSlice = "header (optional)",
+            description = "Encoded subject string if supplied by the sender.",
+            specRef = "OMA MMS Encapsulation §7.3.50",
+            protocol = LabProtocol.MMS,
+            sampleValue = ""
+        ),
+        PduFieldSpec(
+            key = "X-Mms-Message-Size",
+            title = "Message Size",
+            hexSlice = "header (int bytes)",
+            description = "Approximate size of the MMS payload before downloading from MMSC.",
+            specRef = "OMA MMS Encapsulation §7.3.29",
+            protocol = LabProtocol.MMS,
+            sampleValue = "142880"
+        ),
+        PduFieldSpec(
+            key = "X-Mms-Expiry",
+            title = "Expiry Time",
+            hexSlice = "header (timestamp)",
+            description = "Relative or absolute time showing how long the MMSC retains the message for download.",
+            specRef = "OMA MMS Encapsulation §7.3.19",
+            protocol = LabProtocol.MMS,
+            sampleValue = "604800s (7d)"
+        ),
+        PduFieldSpec(
+            key = "X-Mms-Content-Location",
+            title = "Content Location URL",
+            hexSlice = "header (URI)",
+            description = "Carrier MMSC URL used by the device to download the M-Retrieve.conf body.",
+            specRef = "OMA MMS Encapsulation §7.3.11",
+            protocol = LabProtocol.MMS,
+            sampleValue = "http://mmsc/..."
+        ),
+        PduFieldSpec(
+            key = "X-Mms-Delivery-Report",
+            title = "Delivery Report Requested",
+            hexSlice = "header (Yes / No)",
+            description = "Indicates whether the sender requested an M-Delivery.ind report.",
+            specRef = "OMA MMS Encapsulation §7.3.14",
+            protocol = LabProtocol.MMS,
+            sampleValue = "Yes"
+        ),
+        PduFieldSpec(
+            key = "X-Mms-Read-Report",
+            title = "Read Report Requested",
+            hexSlice = "header (Yes / No)",
+            description = "Indicates whether the sender requested a read receipt.",
+            specRef = "OMA MMS Encapsulation §7.3.42",
+            protocol = LabProtocol.MMS,
+            sampleValue = "No"
+        ),
+        PduFieldSpec(
+            key = "X-Mms-Status",
+            title = "Delivery Status (M-Delivery.ind)",
+            hexSlice = "header (enum)",
+            description = "Delivery outcome in M-Delivery.ind: Retrieved, Rejected, Deferred, Expired, or Unrecognised.",
+            specRef = "OMA MMS Encapsulation §7.3.48",
+            protocol = LabProtocol.MMS,
+            sampleValue = "Retrieved"
+        )
+    )
 
     fun sliceFor(label: String, rawHex: String): String {
         val clean = rawHex.replace(whitespaceRegex, "").uppercase()
@@ -63,6 +275,14 @@ object PduFieldCatalog {
     fun specFor(label: String, rawHex: String): PduFieldSpec {
         val k = label.uppercase()
         val slice = sliceFor(k, rawHex).ifBlank { "—" }
+
+        incomingSmsDeliverSpecs.firstOrNull { it.key.equals(k, ignoreCase = true) }?.let {
+            return it.copy(hexSlice = if (slice != "—") slice else it.hexSlice)
+        }
+        incomingMmsSpecs.firstOrNull { it.key.equals(k, ignoreCase = true) }?.let {
+            return it
+        }
+
         return when (k) {
             "SCA", "SMSC" -> PduFieldSpec(
                 key = k,
