@@ -385,10 +385,3 @@ private fun UltimateMessagingShell(
         }
     }
 }
-```[span_8](start_span)[span_8](end_span)[span_9](start_span)[span_9](end_span)
-
-### Verification
-* Save a PIN in **About**, force-stop the app, and relaunch—`LockGateScreen` appears before `MessagesScreen`[span_10](start_span)[span_10](end_span)[span_11](start_span)[span_11](end_span).
-* Enter the wrong PIN 5 times—lockout triggers and blocks retries for 30 seconds; enter the right PIN—`UltimateMessagingShell` opens[span_12](start_span)[span_12](end_span)[span_13](start_span)[span_13](end_span).
-
-http://googleusercontent.com/lmdx_content/nUvxVHiTkiwVtbfYRcxJtbtCOJcrnkKyYsjqAQfZOoWeDYbNmvyVxYTlkIjajlqYmVvKHiDutggVruzYIihLNhINYkAyvstOAIZpZPuwIfjRKmOLYgLykhqMoMmtlpkHdLIXXfxEyIIcmFWAobgGmufQpZqKgqkXrYxQKtHOAnpxMuqmrbZpwhbaABSqjiXuEvGostUPPfGOHVEbOvgWJuaWKIKgNZEhQmvqUlCHvOJdAGxujNsoiFWEjvFOvEgJTxzOTBBDRarxVWmwbrFCqNIcaWdJlHsdXhealMLTKncMyknHRZRoWFKoIKsgFzKcAqqpnBVIrrrGFLBvqeMdFJw976484
