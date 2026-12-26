@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +70,40 @@ import kotlinx.coroutines.delay
 
 private enum class ExportFormat { TSV, JSON }
 private enum class LabFilter { ALL, DECODED, PENDING }
+
+private data class SmsTelemetry(
+    val charCount: Int,
+    val byteCountUtf8: Int,
+    val encodingHint: String,
+    val segmentEstimate: Int,
+    val perPartLimit: Int
+)
+
+private fun analyzeTextTelemetry(text: String): SmsTelemetry {
+    val charCount = text.length
+    val byteCountUtf8 = text.toByteArray(Charsets.UTF_8).size
+    val isGsm7Likely = text.all { ch ->
+        ch.code in 0x20..0x7E || ch == '\n' || ch == '\r' || ch in setOf(
+            '@', '£', '$', '¥', 'è', 'é', 'ù', 'ì', 'ò', 'Ç', 'Ø', 'ø', 'Å', 'å',
+            'Δ', '_', 'Φ', 'Γ', 'Λ', 'Ω', 'Π', 'Ψ', 'Σ', 'Θ', 'Ξ', 'Æ', 'æ', 'ß', 'É'
+        )
+    }
+    val encodingHint = if (isGsm7Likely) "GSM-7" else "UCS-2"
+    val singleLimit = if (isGsm7Likely) 160 else 70
+    val multiLimit = if (isGsm7Likely) 153 else 67
+    val segments = when {
+        charCount == 0 -> 0
+        charCount <= singleLimit -> 1
+        else -> (charCount + multiLimit - 1) / multiLimit
+    }
+    return SmsTelemetry(
+        charCount = charCount,
+        byteCountUtf8 = byteCountUtf8,
+        encodingHint = encodingHint,
+        segmentEstimate = segments,
+        perPartLimit = if (segments <= 1) singleLimit else multiLimit
+    )
+}
 
 private fun copyWithToast(context: Context, label: String, text: String): Boolean = try {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -113,14 +150,19 @@ private fun escapeJson(value: String): String = buildString(value.length + 8) {
 
 private fun textToPduHex(text: String): String {
     if (text.isEmpty()) return ""
-    val bytes = text.toByteArray(Charsets.UTF_8)
-    return bytes.joinToString("") { "%02X".format(it) }
+    return text.toByteArray(Charsets.UTF_8).joinToString("") { "%02X".format(it) }
 }
 
 private fun buildColorCodedHex(rawHex: String): AnnotatedString {
     val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
     if (clean.isEmpty()) return AnnotatedString("NO_RAW_PDU")
+    val byteLen = clean.length / 2
     return buildAnnotatedString {
+        if (clean.length < 52) {
+            withStyle(SpanStyle(color = Color(0xFFFFB300), fontWeight = FontWeight.Bold)) {
+                append("[SHORT:${byteLen}B] ")
+            }
+        }
         fun appendSlice(start: Int, len: Int, color: Color) {
             if (start >= clean.length || len <= 0) return
             val end = (start + len).coerceAtMost(clean.length)
@@ -185,6 +227,7 @@ private fun FieldReferenceSection(
     onCopy: (String, String, String) -> Unit,
     onInfo: (PduFieldSpec) -> Unit
 ) {
+    var expanded by remember(title) { mutableStateOf(true) }
     val sectionKey = "ref_${title.replace(" ", "_")}"
     val tableText = remember(specs) {
         buildString {
@@ -201,76 +244,93 @@ private fun FieldReferenceSection(
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "$title (${specs.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
                 CopyStatusIcon(
                     copied = copiedKeys["$sectionKey:table"] == true,
                     desc = "Copy table",
                     onClick = { onCopy("$sectionKey:table", title, tableText) }
                 )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(6.dp))
-                    .padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.32f))
-                Text("Size / Type", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.28f))
-                Text("Sample", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))
-                Text("Row", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.14f))
-            }
-
-            specs.forEachIndexed { idx, spec ->
-                val rowKey = "$sectionKey:r$idx"
-                val tint = spec.color.toComposeColor()
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(Modifier.weight(0.32f), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(tint)
-                        )
-                        Text(
-                            spec.key,
-                            color = tint,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(start = 6.dp).weight(1f, false)
-                        )
-                        IconButton(onClick = { onInfo(spec) }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
-                        }
-                    }
-                    Text(
-                        spec.hexSlice,
-                        color = tint,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.weight(0.28f).clickable { onCopy("$rowKey:s", "${spec.key} Type", spec.hexSlice) }
-                    )
-                    Text(
-                        spec.sampleValue.ifBlank { "—" },
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(0.26f).clickable { onCopy("$rowKey:v", spec.key, spec.sampleValue) }
-                    )
-                    CopyStatusIcon(
-                        copied = copiedKeys["$rowKey:all"] == true,
-                        desc = "Copy row",
-                        onClick = { onCopy("$rowKey:all", "Row", "${spec.key}\t${spec.hexSlice}\t${spec.sampleValue}\t${spec.description}") },
-                        modifier = Modifier.weight(0.14f)
+                IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand"
                     )
                 }
-                HorizontalDivider()
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(6.dp))
+                            .padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.32f))
+                        Text("Size / Type", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.28f))
+                        Text("Sample", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))
+                        Text("Row", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.14f))
+                    }
+
+                    specs.forEachIndexed { idx, spec ->
+                        val rowKey = "$sectionKey:r$idx"
+                        val tint = spec.color.toComposeColor()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(Modifier.weight(0.32f), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(tint)
+                                )
+                                Text(
+                                    spec.key,
+                                    color = tint,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(start = 6.dp).weight(1f, false)
+                                )
+                                IconButton(onClick = { onInfo(spec) }, modifier = Modifier.size(24.dp)) {
+                                    Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            Text(
+                                spec.hexSlice,
+                                color = tint,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(0.28f).clickable { onCopy("$rowKey:s", "${spec.key} Type", spec.hexSlice) }
+                            )
+                            Text(
+                                spec.sampleValue.ifBlank { "—" },
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(0.26f).clickable { onCopy("$rowKey:v", spec.key, spec.sampleValue) }
+                            )
+                            CopyStatusIcon(
+                                copied = copiedKeys["$rowKey:all"] == true,
+                                desc = "Copy row",
+                                onClick = { onCopy("$rowKey:all", "Row", "${spec.key}\t${spec.hexSlice}\t${spec.sampleValue}\t${spec.description}") },
+                                modifier = Modifier.weight(0.14f)
+                            )
+                        }
+                        HorizontalDivider()
+                    }
+                }
             }
         }
     }
@@ -284,6 +344,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val mmsEvents by IncomingCaptureStore.mmsEvents.collectAsState()
 
     val selected = remember { mutableStateMapOf<Long, Boolean>() }
+    val expandedCards = remember { mutableStateMapOf<String, Boolean>() }
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     var activeInfo by remember { mutableStateOf<PduFieldSpec?>(null) }
     var protocol by remember { mutableStateOf(LabProtocol.STATUS_REPORT) }
@@ -421,12 +482,13 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 val targetList = if (chosen.isNotEmpty()) chosen else filteredReports
                                 when (exportFormat) {
                                     ExportFormat.TSV -> targetList.joinToString("\n\n") { entry ->
+                                        val telemetry = analyzeTextTelemetry(entry.messageBody)
                                         val hex = entry.rawPduHex
                                         if (!hex.isNullOrBlank()) {
                                             val r = StatusReportDecoder.decodeHex(hex)
                                             val sentHex = textToPduHex(entry.messageBody)
                                             buildString {
-                                                appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef}")
+                                                appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef} | PDU ${r.rawHex.length / 2}B | ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg")
                                                 if (entry.messageBody.isNotBlank()) {
                                                     appendLine("SENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}")
                                                 }
@@ -437,10 +499,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             }
                                         } else {
                                             val sentHex = textToPduHex(entry.messageBody)
-                                            "To: ${entry.destination}\nSENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}\nStatus: Pending PDU callback"
+                                            "To: ${entry.destination}\nMETA\t${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg\nSENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}\nStatus: Pending PDU callback"
                                         }
                                     }
                                     ExportFormat.JSON -> targetList.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") { entry ->
+                                        val telemetry = analyzeTextTelemetry(entry.messageBody)
                                         val hex = entry.rawPduHex
                                         if (!hex.isNullOrBlank()) {
                                             val r = StatusReportDecoder.decodeHex(hex)
@@ -449,10 +512,10 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                 val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex)
                                                 "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
                                             }
-                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
+                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"pduBytes\":${r.rawHex.length / 2},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
                                         } else {
                                             val sentHex = textToPduHex(entry.messageBody)
-                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"body\":${escapeJson(entry.messageBody)},\"status\":\"PENDING\"}"
+                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"status\":\"PENDING\"}"
                                         }
                                     }
                                 }
@@ -461,10 +524,12 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 if (smsDelivers.isNotEmpty()) {
                                     when (exportFormat) {
                                         ExportFormat.TSV -> smsDelivers.joinToString("\n") {
-                                            "${it.id}\t${it.originator}\t${it.subscriptionId}\t${it.rawPduHex}\t${it.body}"
+                                            val t = analyzeTextTelemetry(it.body)
+                                            "${it.id}\t${it.originator}\tSIM:${it.subscriptionId}\t${it.rawPduHex.length / 2}B\t${t.encodingHint}:${t.segmentEstimate}seg\t${it.rawPduHex}\t${it.body}"
                                         }
                                         ExportFormat.JSON -> smsDelivers.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
-                                            "{\"id\":${it.id},\"origin\":${escapeJson(it.originator)},\"subId\":${it.subscriptionId},\"pdu\":${escapeJson(it.rawPduHex)},\"body\":${escapeJson(it.body)}}"
+                                            val t = analyzeTextTelemetry(it.body)
+                                            "{\"id\":${it.id},\"origin\":${escapeJson(it.originator)},\"subId\":${it.subscriptionId},\"pduBytes\":${it.rawPduHex.length / 2},\"encodingHint\":${escapeJson(t.encodingHint)},\"segmentEstimate\":${t.segmentEstimate},\"pdu\":${escapeJson(it.rawPduHex)},\"body\":${escapeJson(it.body)}}"
                                         }
                                     }
                                 } else {
@@ -528,17 +593,53 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             LabProtocol.SMS_DELIVER -> {
                 if (smsDelivers.isNotEmpty()) {
                     smsDelivers.forEach { item ->
+                        val key = "sms_${item.id}"
+                        val expanded = expandedCards[key] ?: true
+                        val telemetry = remember(item.body) { analyzeTextTelemetry(item.body) }
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("From: ${item.originator} • SIM ${item.subscriptionId}", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFFCA28))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { expandedCards[key] = !expanded },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("From: ${item.originator} • SIM ${item.subscriptionId}", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFFCA28))
+                                        Text(
+                                            "${item.rawPduHex.length / 2} B • ${telemetry.encodingHint} • ${telemetry.charCount} chars • ~${telemetry.segmentEstimate} seg",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     StatusPill("SMS-DELIVER", Color(0xFF00E5FF))
+                                    CopyStatusIcon(
+                                        copied = copiedKeys["$key:copy"] == true,
+                                        desc = "Copy SMS-DELIVER",
+                                        onClick = { triggerCopy("$key:copy", "SMS-DELIVER", "${item.originator}\t${item.rawPduHex}\t${item.body}") }
+                                    )
+                                    IconButton(onClick = { expandedCards[key] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                            contentDescription = if (expanded) "Collapse" else "Expand"
+                                        )
+                                    }
                                 }
-                                Text(item.body, style = MaterialTheme.typography.bodyMedium)
-                                Text(buildColorCodedHex(item.rawPduHex), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                                AnimatedVisibility(visible = expanded) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(item.body, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            buildColorCodedHex(item.rawPduHex),
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.clickable { triggerCopy("$key:hex", "SMS-DELIVER PDU", item.rawPduHex) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -554,17 +655,40 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             LabProtocol.MMS -> {
                 if (mmsEvents.isNotEmpty()) {
                     mmsEvents.forEach { ev ->
+                        val key = "mms_${ev.id}"
+                        val expanded = expandedCards[key] ?: true
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${ev.messageType} • ${ev.sizeBytes} bytes", style = MaterialTheme.typography.titleSmall, color = Color(0xFFEA80FC))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { expandedCards[key] = !expanded },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${ev.messageType} • ${ev.sizeBytes} bytes", style = MaterialTheme.typography.titleSmall, color = Color(0xFFEA80FC), modifier = Modifier.weight(1f))
                                     StatusPill("WAP-PUSH", Color(0xFF64B5F6))
+                                    CopyStatusIcon(
+                                        copied = copiedKeys["$key:copy"] == true,
+                                        desc = "Copy MMS",
+                                        onClick = { triggerCopy("$key:copy", "MMS Event", "${ev.messageType}\t${ev.transactionId}\t${ev.sizeBytes}\t${ev.contentLocation}") }
+                                    )
+                                    IconButton(onClick = { expandedCards[key] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                            contentDescription = if (expanded) "Collapse" else "Expand"
+                                        )
+                                    }
                                 }
-                                if (ev.transactionId.isNotBlank()) Text("TxID: ${ev.transactionId}", style = MaterialTheme.typography.bodySmall)
-                                if (ev.contentLocation.isNotBlank()) Text("URL: ${ev.contentLocation}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF5252))
+                                AnimatedVisibility(visible = expanded) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (ev.transactionId.isNotBlank()) Text("TxID: ${ev.transactionId}", style = MaterialTheme.typography.bodySmall)
+                                        if (ev.contentLocation.isNotBlank()) Text("URL: ${ev.contentLocation}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF5252))
+                                    }
+                                }
                             }
                         }
                     }
@@ -598,6 +722,14 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     ) {
                         Text("Toggle All")
                     }
+                    OutlinedButton(
+                        onClick = {
+                            val anyExpanded = filteredReports.any { expandedCards["r_${it.id}"] ?: true }
+                            filteredReports.forEach { expandedCards["r_${it.id}"] = !anyExpanded }
+                        }
+                    ) {
+                        Text("Expand/Collapse")
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -623,8 +755,10 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
 
                 filteredReports.forEach { entry ->
                     val cardKey = "r_${entry.id}"
+                    val expanded = expandedCards[cardKey] ?: true
                     val rawHex = entry.rawPduHex
                     val badgeColor = statusBadgeColor(entry.statusCode)
+                    val telemetry = remember(entry.messageBody) { analyzeTextTelemetry(entry.messageBody) }
 
                     Card(
                         modifier = Modifier
@@ -646,6 +780,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         )
                                         Column {
                                             Text("To: ${entry.destination}", style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                "${telemetry.encodingHint} • ${telemetry.charCount} chars • ~${telemetry.segmentEstimate} seg",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                             if (entry.messageBody.isNotBlank()) {
                                                 Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
                                             }
@@ -674,10 +813,18 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             add(
                                                 PduRowData(
                                                     field = "SENT_TEXT",
-                                                    pduSlice = "UTF8:${sentHex.take(12)}${if (sentHex.length > 12) "…" else ""}",
+                                                    pduSlice = "UTF8:${sentHex.length / 2}B",
                                                     decodedValue = entry.messageBody,
                                                     colorTag = PduSectionColor.MAGENTA,
-                                                    spec = PduFieldCatalog.specFor("TP-MR", decoded.rawHex)
+                                                    spec = PduFieldSpec(
+                                                        key = "SENT_TEXT",
+                                                        title = "Submitted Payload Text",
+                                                        hexSlice = "UTF-8 (${telemetry.byteCountUtf8} bytes)",
+                                                        sampleValue = entry.messageBody.take(32),
+                                                        description = "Full text recorded at send time (${telemetry.charCount} chars, ${telemetry.encodingHint}, ~${telemetry.segmentEstimate} SMS segment(s), limit ${telemetry.perPartLimit}/part).",
+                                                        specRef = "App Capture / 3GPP TS 23.040",
+                                                        color = PduSectionColor.MAGENTA
+                                                    )
                                                 )
                                             )
                                         }
@@ -717,19 +864,16 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             checked = selected[entry.id] == true,
                                             onCheckedChange = { selected[entry.id] = it }
                                         )
-                                        Column(modifier = Modifier.clickable {
-                                            triggerCopy(
-                                                "$cardKey:header",
-                                                "Header",
-                                                "${decoded.statusLabel} • MsgRef ${decoded.messageRef}"
-                                            )
-                                        }) {
+                                        Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
                                             Text(
                                                 "${decoded.statusLabel} • MsgRef ${decoded.messageRef}",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = badgeColor
                                             )
-                                            Text("To: ${entry.destination}", style = MaterialTheme.typography.labelSmall)
+                                            Text(
+                                                "To: ${entry.destination} • PDU ${decoded.rawHex.length / 2}B • ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
                                             if (entry.messageBody.isNotBlank()) {
                                                 Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
                                             }
@@ -741,75 +885,85 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         desc = "Copy table",
                                         onClick = { triggerCopy("$cardKey:table", "Full Table", fullTableText) }
                                     )
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(6.dp))
-                                        .padding(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))
-                                    Text("PDU", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.24f))
-                                    Text("Decoded", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.36f))
-                                    Text("Row", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.14f))
-                                }
-
-                                rows.forEachIndexed { rIdx, row ->
-                                    val tint = row.colorTag.toComposeColor()
-                                    val rowKey = "$cardKey:r$rIdx"
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(tint.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
-                                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(Modifier.weight(0.26f), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(row.field, color = tint, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, false))
-                                            IconButton(onClick = { activeInfo = row.spec }, modifier = Modifier.size(24.dp)) {
-                                                Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
-                                            }
-                                        }
-                                        Text(
-                                            row.pduSlice,
-                                            color = tint,
-                                            fontFamily = FontFamily.Monospace,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.weight(0.24f).clickable { triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice) }
-                                        )
-                                        Text(
-                                            row.decodedValue,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(0.36f).clickable { triggerCopy("$rowKey:v", row.field, row.decodedValue) }
-                                        )
-                                        CopyStatusIcon(
-                                            copied = copiedKeys["$rowKey:all"] == true,
-                                            desc = "Copy row",
-                                            onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t${row.decodedValue}") },
-                                            modifier = Modifier.weight(0.14f)
+                                    IconButton(onClick = { expandedCards[cardKey] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                            contentDescription = if (expanded) "Collapse" else "Expand"
                                         )
                                     }
-                                    HorizontalDivider()
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        buildColorCodedHex(decoded.rawHex),
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.weight(1f).clickable { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
-                                    )
-                                    CopyStatusIcon(
-                                        copied = copiedKeys["$cardKey:hex"] == true,
-                                        desc = "Copy RAW PDU",
-                                        onClick = { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
-                                    )
+                                AnimatedVisibility(visible = expanded) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(6.dp))
+                                                .padding(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))
+                                            Text("PDU", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.24f))
+                                            Text("Decoded", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.36f))
+                                            Text("Row", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.14f))
+                                        }
+
+                                        rows.forEachIndexed { rIdx, row ->
+                                            val tint = row.colorTag.toComposeColor()
+                                            val rowKey = "$cardKey:r$rIdx"
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(tint.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
+                                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(Modifier.weight(0.26f), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(row.field, color = tint, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, false))
+                                                    IconButton(onClick = { activeInfo = row.spec }, modifier = Modifier.size(24.dp)) {
+                                                        Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
+                                                    }
+                                                }
+                                                Text(
+                                                    row.pduSlice,
+                                                    color = tint,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.weight(0.24f).clickable { triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice) }
+                                                )
+                                                Text(
+                                                    row.decodedValue,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.weight(0.36f).clickable { triggerCopy("$rowKey:v", row.field, row.decodedValue) }
+                                                )
+                                                CopyStatusIcon(
+                                                    copied = copiedKeys["$rowKey:all"] == true,
+                                                    desc = "Copy row",
+                                                    onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t${row.decodedValue}") },
+                                                    modifier = Modifier.weight(0.14f)
+                                                )
+                                            }
+                                            HorizontalDivider()
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                buildColorCodedHex(decoded.rawHex),
+                                                fontFamily = FontFamily.Monospace,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.weight(1f).clickable { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
+                                            )
+                                            CopyStatusIcon(
+                                                copied = copiedKeys["$cardKey:hex"] == true,
+                                                desc = "Copy RAW PDU",
+                                                onClick = { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
