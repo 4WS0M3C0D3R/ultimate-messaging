@@ -100,11 +100,11 @@ private fun escapeJson(value: String): String = buildString(value.length + 8) {
     append('"')
     for (ch in value) {
         when (ch) {
-            '\' -> append("\\")
-            '"' -> append("\"")
-            '\n' -> append("\n")
-            '\r' -> append("\r")
-            '\t' -> append("\t")
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
             else -> append(ch)
         }
     }
@@ -437,7 +437,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                 val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex)
                                                 "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
                                             }
-                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${entry.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
+                                            "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${StatusReportDecoder.decodeHex(hex).messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
                                         } else {
                                             "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"body\":${escapeJson(entry.messageBody)},\"status\":\"PENDING\"}"
                                         }

@@ -22,7 +22,7 @@ else
   LAST_VERSION="${LAST_VERSION:-v1.0.0}"
 fi
 
-# Suggest next patch version (e.g. v1.4.0 -> v1.4.1)
+# Suggest next patch version (e.g. v1.4.2 -> v1.4.3)
 SUGGESTED_NEXT="$LAST_VERSION"
 if [[ "$LAST_VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   MAJOR="${BASH_REMATCH[1]}"
@@ -32,39 +32,35 @@ if [[ "$LAST_VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
 fi
 
 echo "========================================"
-echo "  Ultimate Messaging — Push & Compile"
+echo "  Ultimate Messaging — Push & Release"
 echo "  Repo:         $REPO_SLUG"
 echo "  Last version: $LAST_VERSION"
 echo "========================================"
 echo "What would you like to do?"
-echo "  1) Commit, push & trigger CI build (no release)"
-echo "  2) Commit, push, create NEW GitHub Release & trigger CI"
-echo "  3) Commit & push only (no CI trigger)"
-echo "  4) Trigger CI build only (no commit)"
-echo "  5) Quit"
-read -r -p "Choose [1-5]: " ACTION
+echo "  1) Commit & push to main (auto-triggers push CI)"
+echo "  2) Commit, push & create NEW GitHub Release (single release CI)"
+echo "  3) Trigger manual CI build only (no commit/release)"
+echo "  4) Quit"
+read -r -p "Choose [1-4]: " ACTION
 
 COMMIT_MSG=""
 RELEASE_TAG=""
 DO_COMMIT=false
 DO_PUSH=false
 DO_RELEASE=false
-DO_CI=false
+DO_MANUAL_CI=false
 
 case "$ACTION" in
   1)
-    DO_COMMIT=true; DO_PUSH=true; DO_CI=true
-    ;;
-  2)
-    DO_COMMIT=true; DO_PUSH=true; DO_RELEASE=true; DO_CI=true
-    ;;
-  3)
     DO_COMMIT=true; DO_PUSH=true
     ;;
-  4)
-    DO_CI=true
+  2)
+    DO_COMMIT=true; DO_PUSH=true; DO_RELEASE=true
     ;;
-  5)
+  3)
+    DO_MANUAL_CI=true
+    ;;
+  4)
     echo "Aborted."
     exit 0
     ;;
@@ -84,7 +80,7 @@ fi
 
 if [ "$DO_COMMIT" = true ]; then
   DEFAULT_MSG="${RELEASE_TAG:+release: $RELEASE_TAG}"
-  DEFAULT_MSG="${DEFAULT_MSG:-chore: update and trigger CI build}"
+  DEFAULT_MSG="${DEFAULT_MSG:-chore: update}"
   read -r -p "Commit message [default: $DEFAULT_MSG]: " INPUT_MSG
   COMMIT_MSG="${INPUT_MSG:-$DEFAULT_MSG}"
 
@@ -110,7 +106,7 @@ if [ "$DO_RELEASE" = true ]; then
 
   if command -v gh >/dev/null 2>&1; then
     if ! gh release view "$RELEASE_TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then
-      echo "Creating GitHub Release: $RELEASE_TAG (with automatic source code archives)"
+      echo "Creating GitHub Release: $RELEASE_TAG"
       gh release create "$RELEASE_TAG" \
         --repo "$REPO_SLUG" \
         --title "Ultimate Messaging $RELEASE_TAG" \
@@ -123,16 +119,11 @@ if [ "$DO_RELEASE" = true ]; then
   fi
 fi
 
-if [ "$DO_CI" = true ]; then
+if [ "$DO_MANUAL_CI" = true ]; then
   if command -v gh >/dev/null 2>&1; then
     echo "Triggering GitHub Actions workflow: $WORKFLOW"
     gh workflow run "$WORKFLOW" --repo "$REPO_SLUG"
-    read -r -p "Watch workflow run in terminal? [y/N]: " WATCH_NOW
-    if [[ "$WATCH_NOW" =~ ^[Yy]$ ]]; then
-      gh run watch --repo "$REPO_SLUG"
-    else
-      echo "Check progress at: https://github.com/${REPO_SLUG}/actions"
-    fi
+    echo "Check progress at: https://github.com/${REPO_SLUG}/actions"
   else
     echo "gh CLI not found. Open https://github.com/${REPO_SLUG}/actions"
   fi
