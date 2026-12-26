@@ -15,7 +15,19 @@ import com.ultimate.messaging.pdu.StatusReportDecoder
 
 class SmsStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
         val mainHandler = Handler(Looper.getMainLooper())
+        Thread {
+            try {
+                handleIntent(appContext, intent, mainHandler)
+            } finally {
+                pendingResult.finish()
+            }
+        }.start()
+    }
+
+    private fun handleIntent(context: Context, intent: Intent, mainHandler: Handler) {
         when (intent.action) {
             "com.ultimate.messaging.SMS_SENT" -> {
                 val dest = intent.getStringExtra("dest").orEmpty()
@@ -76,7 +88,17 @@ class SmsStatusReceiver : BroadcastReceiver() {
                     mainHandler.post {
                         Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
                     }
-                } else {
+                  } else {
+                    val alreadyTracked = DeliveryReportStore.reports.value.any {
+                        it.destination.filter(Char::isDigit).takeLast(10) ==
+                            dest.filter(Char::isDigit).takeLast(10)
+                    }
+                    if (!alreadyTracked && dest.isNotBlank()) {
+                        DeliveryReportStore.recordPending(
+                            destination = dest,
+                            messageBody = body.ifBlank { "[Delivery callback: no PDU extra]" }
+                        )
+                    }
                     mainHandler.post {
                         Toast.makeText(context, "Delivery callback received (no PDU attached) for $dest", Toast.LENGTH_SHORT).show()
                     }

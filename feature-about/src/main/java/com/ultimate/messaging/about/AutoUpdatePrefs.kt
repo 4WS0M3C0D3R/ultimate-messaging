@@ -106,11 +106,37 @@ object AutoUpdatePrefs {
         }
     }
 
-    fun getPendingUpdate(context: Context): ReleaseAssetOption? {
+    private fun normalizeVersionTag(raw: String): String =
+        raw.trim().removePrefix("v").removePrefix("V")
+    
+    fun isNewerRelease(currentVersionName: String, candidateTag: String): Boolean {
+        val cur = normalizeVersionTag(currentVersionName)
+        val cand = normalizeVersionTag(candidateTag)
+        if (cur.isBlank() || cand.isBlank() || cur.equals(cand, ignoreCase = true)) return false
+    
+        val curParts = cur.split(".", "-", "_").mapNotNull { it.toIntOrNull() }
+        val candParts = cand.split(".", "-", "_").mapNotNull { it.toIntOrNull() }
+        if (curParts.isNotEmpty() && candParts.isNotEmpty()) {
+            val maxLen = maxOf(curParts.size, candParts.size)
+            for (i in 0 until maxLen) {
+                val c = candParts.getOrElse(i) { 0 }
+                val r = curParts.getOrElse(i) { 0 }
+                if (c != r) return c > r
+            }
+            return false
+        }
+        return true
+    }
+    
+    fun getPendingUpdate(context: Context, currentVersionName: String? = null): ReleaseAssetOption? {
         val tag = prefs(context).getString(KEY_PENDING_TAG, "").orEmpty()
         val url = prefs(context).getString(KEY_PENDING_URL, "").orEmpty()
         val asset = prefs(context).getString(KEY_PENDING_ASSET, "").orEmpty()
         if (tag.isBlank() || url.isBlank() || asset.isBlank()) return null
+        if (currentVersionName != null && !isNewerRelease(currentVersionName, tag)) {
+            setPendingUpdate(context, null)
+            return null
+        }
         return ReleaseAssetOption(
             tagName = tag,
             releaseName = tag,

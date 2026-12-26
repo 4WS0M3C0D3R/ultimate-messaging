@@ -127,7 +127,9 @@ object StatusReportDecoder {
 
     private fun decodeSemiOctetBcd(bytes: List<Byte>, addrType: Int): String {
         val sb = StringBuilder()
-        if ((addrType and 0x70) == 0x50) sb.append("+")
+        //if ((addrType and 0x70) == 0x50) sb.append("+")
+        if ((addrType and 0x70) == 0x10) sb.append("+")
+
         for (b in bytes) {
             val v = b.toInt() and 0xFF
             val lo = v and 0x0F

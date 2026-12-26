@@ -23,9 +23,32 @@ object UpdateNotifier {
     private val _availableUpdate = MutableStateFlow<ReleaseAssetOption?>(null)
     val availableUpdate: StateFlow<ReleaseAssetOption?> = _availableUpdate.asStateFlow()
 
+    private fun installedVersionName(context: Context): String = try {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(0L)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        info.versionName.orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
     fun syncPendingFromPrefs(context: Context) {
         if (_availableUpdate.value == null) {
-            _availableUpdate.value = AutoUpdatePrefs.getPendingUpdate(context)
+            val currentVersion = installedVersionName(context)
+            val pending = AutoUpdatePrefs.getPendingUpdate(context) ?: return
+            if (currentVersion.isNotBlank() &&
+                !AutoUpdatePrefs.isNewerRelease(currentVersion, pending.tagName)
+            ) {
+                AutoUpdatePrefs.setPendingUpdate(context, null)
+                return
+            }
+            _availableUpdate.value = pending
         }
     }
 
@@ -71,35 +94,20 @@ object UpdateNotifier {
         showPopup: Boolean = true,
         autoDownloadIfAllowed: Boolean = true
     ) {
+        val currentVersion = installedVersionName(context)
+        if (currentVersion.isNotBlank() &&
+            !AutoUpdatePrefs.isNewerRelease(currentVersion, release.tagName)
+        ) {
+            AutoUpdatePrefs.setPendingUpdate(context, null)
+            _availableUpdate.value = null
+            return
+        }
+
         AutoUpdatePrefs.setPendingUpdate(context, release)
         if (showPopup) {
             _availableUpdate.value = release
         }
 
-        val policy = AutoUpdatePrefs.getNetworkPolicy(context)
-        val shouldAutoDownload = autoDownloadIfAllowed &&
-            AutoUpdatePrefs.isAutoDownloadEnabled(context) &&
-            isNetworkAllowed(context, policy)
-
-        if (shouldAutoDownload) {
-            ApkDownloadService.startDownload(
-                context = context,
-                assetDownloadUrl = release.apkDownloadUrl,
-                releaseTag = release.tagName,
-                assetName = release.apkAssetName,
-                launchInstaller = false,
-                forDowngrade = false
-            )
-        }
-        if (AutoUpdatePrefs.getLastNotifiedTag(context) == release.tagName) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-
-        ensureChannel(context)
         ensureChannel(context)
         val intent = (context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?: Intent(Intent.ACTION_MAIN).setPackage(context.packageName)).apply {
@@ -112,11 +120,6 @@ object UpdateNotifier {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val bodyText = if (shouldAutoDownload) {
-            "Auto-downloading ${release.apkAssetName} (${policy.label}). Tap to view."
-        } else {
-            "Release ${release.tagName} (${release.apkAssetName}) is ready. Tap to view."
-        }
 
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)

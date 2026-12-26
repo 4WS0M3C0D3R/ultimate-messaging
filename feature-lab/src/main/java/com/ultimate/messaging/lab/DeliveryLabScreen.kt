@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -884,6 +883,14 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                 Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
                                             }
                                             Text("Sent • Awaiting SMS-STATUS-REPORT PDU", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFCA28))
+                                            TextButton(
+                                                onClick = {
+                                                    hexDest = entry.destination
+                                                    showHexInjector = true
+                                                }
+                                            ) {
+                                                Text("Paste PDU Hex")
+                                            }
                                         }
                                     }
                                     StatusPill("PENDING", Color(0xFFFFCA28))
@@ -1008,9 +1015,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             val rowKey = "$cardKey:r$rIdx"
                                             val isSmscField = row.field.contains("SMSC", ignoreCase = true)
                                             val smscDecoded = if (isSmscField) {
-                                                remember(row.pduSlice, row.decodedValue) {
-                                                    bestSmscDecode(row.pduSlice, row.decodedValue)
-                                                }
+                                                bestSmscDecode(row.pduSlice, row.decodedValue)
                                             } else null
                                             val smscExpanded = expandedSmscRows[rowKey] == true
                                             Row(
@@ -1026,7 +1031,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                         Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
                                                     }
                                                 }
-                                                val isSmscField = row.field.contains("SMSC", ignoreCase = true)
                                                 Text(
                                                     row.pduSlice,
                                                     color = if (isSmscField) Color(0xFF00E5FF) else tint,
