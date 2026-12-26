@@ -64,6 +64,10 @@ object DeliveryReportStore {
         DeliveryLabPersistence.saveReports(_reports.value)
     }
 
+    internal fun restore(items: List<DeliveryReportRecord>) {
+        _reports.value = items
+    }
+
     fun clearAll() {
         _reports.value = emptyList()
         DeliveryLabPersistence.saveReports(_reports.value)
