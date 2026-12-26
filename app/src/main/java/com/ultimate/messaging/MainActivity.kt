@@ -214,7 +214,8 @@ private fun LockGateScreen(
                         totpInput = it
                         errorText = null
                     },
-                    label = { Text("6-Digit 2FA Code (or Backup ${SecurityManager.BACKUP_TOTP_CODE})") },
+                    //label = { Text("6-Digit 2FA Code (or Backup ${SecurityManager.BACKUP_TOTP_CODE})") },
+                    label = { Text("6-Digit 2FA Code (or Backup Code)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

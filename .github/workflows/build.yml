@@ -41,21 +41,21 @@ jobs:
           fi
 
       - name: Resolve release version from tag or run
-          id: version
-          env:
-            GITHUB_REF_NAME: ${{ github.ref_name }}
-            EVENT_NAME: ${{ github.event_name }}
-            RUN_NUMBER: ${{ github.run_number }}
-          run: |
-            if [[ "$GITHUB_REF_NAME" == v* ]]; then
-              TAG="$GITHUB_REF_NAME"
-            else
-              TAG="v1.4.5-ci.${RUN_NUMBER}"
-            fi
-            VER="${TAG#v}"
-            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-            echo "version_name=$VER" >> "$GITHUB_ENV"
-            echo "version_code=$RUN_NUMBER" >> "$GITHUB_ENV"
+        id: version
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v1.4.5-ci.${RUN_NUMBER}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VER" >> "$GITHUB_ENV"
+          echo "version_code=$RUN_NUMBER" >> "$GITHUB_ENV"
 
       - name: Build Debug APK
         env:
