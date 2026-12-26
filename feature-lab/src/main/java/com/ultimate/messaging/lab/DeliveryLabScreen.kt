@@ -439,7 +439,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     var showHexInjector by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf("") }
     var hexDest by remember { mutableStateOf("+91") }
-    var activeSmscDecode by remember { mutableStateOf<SmscDecodeResult?>(null) }
+    val expandedSmscRows = remember { mutableStateMapOf<String, Boolean>() }
 
     LaunchedEffect(protocol, filter) {
         selected.clear()
@@ -478,44 +478,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 }
             },
             confirmButton = { TextButton(onClick = { activeInfo = null }) { Text("Close") } }
-        )
-    }
-
-    activeSmscDecode?.let { decoded ->
-        AlertDialog(
-            onDismissRequest = { activeSmscDecode = null },
-            title = { Text("SMSC PDU Breakdown", color = Color(0xFF00E5FF)) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text("Raw: ${decoded.rawHex}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                    Text("Length (${decoded.lengthByteHex}): ${decoded.lengthBytes} byte(s)")
-                    Text("ToA (${decoded.toaHex}): ${decoded.tonDescription}, ${decoded.npiDescription}")
-                    if (decoded.bcdPairs.isNotEmpty()) {
-                        Text(
-                            text = "BCD swap: " + decoded.bcdPairs.joinToString("  ") { "${it.first}->${it.second}" },
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Text("Decoded: ${decoded.decodedAddress}", fontWeight = FontWeight.Bold)
-                    decoded.warning?.let {
-                        Text(it, color = Color(0xFFFFB300), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { copyWithToast(context, "SMSC", decoded.decodedAddress) }) {
-                        Text("Copy")
-                    }
-                    Button(onClick = { activeSmscDecode = null }) {
-                        Text("Close")
-                    }
-                }
-            }
         )
     }
     
@@ -1036,6 +998,13 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         rows.forEachIndexed { rIdx, row ->
                                             val tint = row.colorTag.toComposeColor()
                                             val rowKey = "$cardKey:r$rIdx"
+                                            val isSmscField = row.field.contains("SMSC", ignoreCase = true)
+                                            val smscDecoded = if (isSmscField) {
+                                                remember(row.pduSlice, row.decodedValue) {
+                                                    bestSmscDecode(row.pduSlice, row.decodedValue)
+                                                }
+                                            } else null
+                                            val smscExpanded = expandedSmscRows[rowKey] == true
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -1058,34 +1027,29 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                     modifier = Modifier
                                                         .weight(0.24f)
                                                         .clickable {
-                                                            if (isSmscField) {
-                                                                val parsed = decodeSmscHex(row.pduSlice)
-                                                                    ?: decodeSmscHex(row.decodedValue)
-                                                                if (parsed != null) {
-                                                                    activeSmscDecode = parsed
-                                                                    return@clickable
-                                                                }
+                                                            if (isSmscField && smscDecoded != null) {
+                                                                expandedSmscRows[rowKey] = !smscExpanded
+                                                            } else {
+                                                                triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice)
                                                             }
-                                                            triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice)
                                                         }
                                                 )
-                                                val isSmscFieldVal = row.field.contains("SMSC", ignoreCase = true)
                                                 Text(
-                                                    row.decodedValue,
-                                                    color = if (isSmscFieldVal) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
+                                                    if (isSmscField && smscDecoded != null) {
+                                                        "${row.decodedValue} ${if (smscExpanded) "▲" else "▼"}"
+                                                    } else {
+                                                        row.decodedValue
+                                                    },
+                                                    color = if (isSmscField) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     modifier = Modifier
                                                         .weight(0.36f)
                                                         .clickable {
-                                                            if (isSmscFieldVal) {
-                                                                val parsed = decodeSmscHex(row.pduSlice)
-                                                                    ?: decodeSmscHex(row.decodedValue)
-                                                                if (parsed != null) {
-                                                                    activeSmscDecode = parsed
-                                                                    return@clickable
-                                                                }
+                                                            if (isSmscField && smscDecoded != null) {
+                                                                expandedSmscRows[rowKey] = !smscExpanded
+                                                            } else {
+                                                                triggerCopy("$rowKey:v", row.field, row.decodedValue)
                                                             }
-                                                            triggerCopy("$rowKey:v", row.field, row.decodedValue)
                                                         }
                                                 )
                                                 CopyStatusIcon(
@@ -1094,6 +1058,71 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                     onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t${row.decodedValue}") },
                                                     modifier = Modifier.weight(0.14f)
                                                 )
+                                            }
+                                            if (isSmscField && smscDecoded != null) {
+                                                AnimatedVisibility(visible = smscExpanded) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(start = 8.dp, end = 8.dp, bottom = 6.dp)
+                                                            .background(
+                                                                Color(0xFF00E5FF).copy(alpha = 0.08f),
+                                                                RoundedCornerShape(6.dp)
+                                                            )
+                                                            .border(
+                                                                1.dp,
+                                                                Color(0xFF00E5FF).copy(alpha = 0.35f),
+                                                                RoundedCornerShape(6.dp)
+                                                            )
+                                                            .padding(10.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                "Decoded: ${smscDecoded.decodedAddress}",
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = Color(0xFF00E5FF),
+                                                                style = MaterialTheme.typography.bodyMedium
+                                                            )
+                                                            TextButton(
+                                                                onClick = { copyWithToast(context, "SMSC", smscDecoded.decodedAddress) }
+                                                            ) {
+                                                                Text("Copy")
+                                                            }
+                                                        }
+                                                        Text(
+                                                            "Raw: ${smscDecoded.rawHex}",
+                                                            fontFamily = FontFamily.Monospace,
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                        Text(
+                                                            "Length (${smscDecoded.lengthByteHex}): ${smscDecoded.lengthBytes} byte(s)",
+                                                            style = MaterialTheme.typography.bodySmall
+                                                        )
+                                                        Text(
+                                                            "ToA (${smscDecoded.toaHex}): ${smscDecoded.tonDescription}, ${smscDecoded.npiDescription}",
+                                                            style = MaterialTheme.typography.bodySmall
+                                                        )
+                                                        if (smscDecoded.bcdPairs.isNotEmpty()) {
+                                                            Text(
+                                                                "BCD swap: " + smscDecoded.bcdPairs.joinToString("  ") { "${it.first}->${it.second}" },
+                                                                fontFamily = FontFamily.Monospace,
+                                                                style = MaterialTheme.typography.labelSmall
+                                                            )
+                                                        }
+                                                        smscDecoded.warning?.let {
+                                                            Text(
+                                                                it,
+                                                                color = Color(0xFFFFB300),
+                                                                style = MaterialTheme.typography.bodySmall
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                             HorizontalDivider()
                                         }
