@@ -2,60 +2,85 @@ package com.ultimate.messaging.messages
 
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Telephony
+import android.widget.Toast
 import com.ultimate.messaging.pdu.DeliveryReportStore
+import com.ultimate.messaging.pdu.StatusReportDecoder
 
 class SmsStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action ?: return
-        val dest = intent.getStringExtra("dest")
-        val uriStr = intent.getStringExtra("msg_uri")
-        val subId = intent.getIntExtra("sub_id", -1)
+        val mainHandler = Handler(Looper.getMainLooper())
+        when (intent.action) {
+            "com.ultimate.messaging.SMS_SENT" -> {
+                val dest = intent.getStringExtra("dest").orEmpty()
+                val body = intent.getStringExtra("body").orEmpty()
+                val outboxId = intent.getLongExtra("outbox_id", -1L)
+                val subId = intent.getIntExtra("sub_id", -1)
 
-        when (action) {
-            SmsSender.ACTION_SMS_SENT -> {
-                val ok = resultCode == Activity.RESULT_OK
-                if (uriStr != null) {
+                if (resultCode == Activity.RESULT_OK) {
+                    // Move from Outbox -> Sent if outboxId exists
+                    if (outboxId > 0L) {
+                        runCatching {
+                            context.contentResolver.delete(
+                                ContentUris.withAppendedId(Telephony.Sms.Outbox.CONTENT_URI, outboxId),
+                                null,
+                                null
+                            )
+                        }
+                    }
                     runCatching {
                         val values = ContentValues().apply {
-                            put(
-                                Telephony.Sms.TYPE,
-                                if (ok) Telephony.Sms.MESSAGE_TYPE_SENT else Telephony.Sms.MESSAGE_TYPE_FAILED
-                            )
-                            put(Telephony.Sms.ERROR_CODE, if (ok) 0 else resultCode)
+                            put(Telephony.Sms.ADDRESS, dest)
+                            put(Telephony.Sms.BODY, body)
+                            put(Telephony.Sms.DATE, System.currentTimeMillis())
+                            put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
+                            if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
                         }
-                        context.contentResolver.update(Uri.parse(uriStr), values, null, null)
+                        context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
+                    }
+                    mainHandler.post {
+                        Toast.makeText(context, "Sent OK to $dest", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    mainHandler.post {
+                        Toast.makeText(context, "Send failed ($resultCode) to $dest", Toast.LENGTH_SHORT).show()
                     }
                 }
-                DeliveryReportStore.updateLatestForDestination(
-                    destination = dest,
-                    statusCode = if (ok) -2 else resultCode,
-                    rawPduHex = null
-                )
             }
 
-            SmsSender.ACTION_SMS_DELIVERED -> {
-                val pduBytes = intent.getByteArrayExtra("pdu")
-                val hex = pduBytes?.joinToString("") { "%02X".format(it) }
-                val statusByte = intent.getIntExtra("status", if (resultCode == Activity.RESULT_OK) 0 else resultCode)
-                if (uriStr != null) {
-                    runCatching {
-                        val values = ContentValues().apply {
-                            put(Telephony.Sms.STATUS, statusByte)
-                            put(Telephony.Sms.DATE_SENT, System.currentTimeMillis())
-                        }
-                        context.contentResolver.update(Uri.parse(uriStr), values, null, null)
+            "com.ultimate.messaging.SMS_DELIVERED" -> {
+                val dest = intent.getStringExtra("dest").orEmpty()
+                val body = intent.getStringExtra("body").orEmpty()
+                val pdu = intent.getByteArrayExtra("pdu")
+                val hex = pdu?.joinToString("") { "%02X".format(it) }.orEmpty()
+
+                if (hex.isNotBlank()) {
+                    val decoded = StatusReportDecoder.decodeHex(hex)
+                    DeliveryReportStore.recordDeliveryPdu(
+                        destination = dest,
+                        messageBody = body,
+                        rawPduHex = hex
+                    )
+                    // Strictly distinguish 0x00 (Delivered) vs temporary/pending (e.g. switched off) vs failed
+                    val statusMsg = when (decoded.statusCode) {
+                        0x00 -> "Delivered (0x00) to $dest"
+                        in 0x20..0x2F -> "Pending / Temporary (${decoded.statusLabel}) for $dest"
+                        else -> "Not delivered (${decoded.statusLabel}) to $dest"
+                    }
+                    mainHandler.post {
+                        Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    mainHandler.post {
+                        Toast.makeText(context, "Delivery callback received (no PDU attached) for $dest", Toast.LENGTH_SHORT).show()
                     }
                 }
-                DeliveryReportStore.updateLatestForDestination(
-                    destination = dest,
-                    statusCode = statusByte,
-                    rawPduHex = hex
-                )
             }
         }
     }

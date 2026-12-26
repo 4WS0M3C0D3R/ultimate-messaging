@@ -5,33 +5,36 @@ import android.content.Context
 import android.os.Build
 import android.telephony.SubscriptionManager
 
-data class SimSlotInfo(
+data class SimInfo(
     val subscriptionId: Int,
     val slotIndex: Int,
     val displayName: String,
-    val carrierName: String
-)
+    val phoneNumber: String = ""
+) {
+    val label: String
+        get() = phoneNumber.ifBlank { "SIM ${slotIndex + 1} · $displayName" }
+}
 
 object SimManager {
     @SuppressLint("MissingPermission")
-    fun getActiveSims(context: Context): List<SimSlotInfo> {
-        return try {
-            val sm = context.getSystemService(SubscriptionManager::class.java) ?: return emptyList()
-            val list = sm.activeSubscriptionInfoList ?: return emptyList()
-            list.map { info ->
-                SimSlotInfo(
+    fun getActiveSims(context: Context): List<SimInfo> {
+        val sm = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+            ?: return emptyList()
+        return runCatching {
+            sm.activeSubscriptionInfoList.orEmpty().map { info ->
+                val rawNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    runCatching { sm.getPhoneNumber(info.subscriptionId) }.getOrNull().orEmpty()
+                } else {
+                    @Suppress("DEPRECATION")
+                    info.number.orEmpty()
+                }
+                SimInfo(
                     subscriptionId = info.subscriptionId,
                     slotIndex = info.simSlotIndex,
-                    displayName = info.displayName?.toString().orEmpty().ifBlank { "SIM ${info.simSlotIndex + 1}" },
-                    carrierName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        info.carrierName?.toString().orEmpty()
-                    } else {
-                        info.displayName?.toString().orEmpty()
-                    }
+                    displayName = info.displayName?.toString().orEmpty().ifBlank { "Carrier" },
+                    phoneNumber = rawNumber.trim()
                 )
-            }.sortedBy { it.slotIndex }
-        } catch (_: SecurityException) {
-            emptyList()
-        }
+            }
+        }.getOrElse { emptyList() }
     }
 }

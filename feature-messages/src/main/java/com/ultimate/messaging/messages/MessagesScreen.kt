@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -86,11 +86,13 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     LaunchedEffect(selectedFolder, currentSubId, hasSmsPerms, refreshTick) {
         isDefault = isDefaultSmsApp(context)
         hasSmsPerms = hasSmsPermissions(context)
-        messages = if (hasSmsPerms || selectedFolder == 3) {
-            SmsRepository.loadFolder(context, selectedFolder, currentSubId)
-        } else {
-            emptyList()
-        }
+        messages = runCatching {
+            if (hasSmsPerms || selectedFolder == 3) {
+                SmsRepository.loadFolder(context, selectedFolder, currentSubId)
+            } else {
+                emptyList()
+            }
+        }.getOrElse { emptyList() }
     }
 
     val roleLauncher = rememberLauncherForActivityResult(
@@ -162,7 +164,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                         recipient = ""
                         messageBody = ""
                         showComposer = false
-                        selectedFolder = 2
+                        selectedFolder = 1 // Show Outbox while in-flight
                         refreshTick++
                     }.onFailure { err ->
                         Toast.makeText(context, "Send failed: ${err.message ?: "error"}", Toast.LENGTH_SHORT).show()
@@ -242,16 +244,18 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                     }
                     if (!hasSmsPerms) {
                         OutlinedButton(onClick = {
-                            permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.READ_SMS,
-                                    Manifest.permission.RECEIVE_SMS,
-                                    Manifest.permission.SEND_SMS,
-                                    Manifest.permission.RECEIVE_MMS,
-                                    Manifest.permission.RECEIVE_WAP_PUSH,
-                                    Manifest.permission.READ_PHONE_STATE
-                                )
+                            val perms = mutableListOf(
+                                Manifest.permission.READ_SMS,
+                                Manifest.permission.RECEIVE_SMS,
+                                Manifest.permission.SEND_SMS,
+                                Manifest.permission.RECEIVE_MMS,
+                                Manifest.permission.RECEIVE_WAP_PUSH,
+                                Manifest.permission.READ_PHONE_STATE
                             )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                perms.add(Manifest.permission.READ_PHONE_NUMBERS)
+                            }
+                            permissionLauncher.launch(perms.toTypedArray())
                         }) { Text("Allow SMS") }
                     }
                     OutlinedButton(onClick = {
@@ -263,13 +267,13 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                 }
             }
 
-            if (activeSims.size > 1) {
+            if (activeSims.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     activeSims.forEachIndexed { index, sim ->
                         FilterChip(
                             selected = selectedSimIndex == index,
                             onClick = { selectedSimIndex = index },
-                            label = { Text("SIM ${sim.slotIndex + 1} · ${sim.displayName}") }
+                            label = { Text(sim.label) }
                         )
                     }
                 }
@@ -294,7 +298,10 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(messages, key = { "${it.id}_${it.dateMs}" }) { msg ->
+                    itemsIndexed(
+                        items = messages,
+                        key = { idx, it -> "${selectedFolder}_${idx}_${it.id}_${it.dateMs}" }
+                    ) { _, msg ->
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),

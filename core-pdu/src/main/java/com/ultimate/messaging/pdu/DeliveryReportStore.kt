@@ -4,89 +4,71 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class CapturedReport(
+data class DeliveryReportRecord(
     val id: Long,
     val destination: String,
     val messageBody: String,
-    val subscriptionId: Int,
     val timestampMs: Long,
-    val statusCode: Int,
-    val rawPduHex: String?
-) {
-    val statusBadge: String
-        get() = when {
-            !rawPduHex.isNullOrBlank() -> "0x${statusCode.coerceIn(0, 255).toString(16).uppercase().padStart(2, '0')}"
-            statusCode == 0 -> "DELIVERED"
-            statusCode == -1 -> "PENDING"
-            statusCode == -2 -> "SENT"
-            else -> "ERR($statusCode)"
-        }
-}
+    val rawPduHex: String? = null,
+    val statusCode: Int? = null,
+    val statusBadge: String = "PENDING"
+)
 
 object DeliveryReportStore {
-    private val _reports = MutableStateFlow<List<CapturedReport>>(emptyList())
-    val reports: StateFlow<List<CapturedReport>> = _reports.asStateFlow()
+    private val _reports = MutableStateFlow<List<DeliveryReportRecord>>(emptyList())
+    val reports: StateFlow<List<DeliveryReportRecord>> = _reports.asStateFlow()
 
-    fun record(
+    fun recordPending(
         destination: String,
         messageBody: String,
-        subscriptionId: Int,
-        statusCode: Int,
-        rawPduHex: String?,
         id: Long = System.currentTimeMillis()
-    ): Long {
-        val entry = CapturedReport(
+    ) {
+        val item = DeliveryReportRecord(
             id = id,
             destination = destination,
             messageBody = messageBody,
-            subscriptionId = subscriptionId,
             timestampMs = System.currentTimeMillis(),
-            statusCode = statusCode,
-            rawPduHex = rawPduHex
+            rawPduHex = null,
+            statusCode = null,
+            statusBadge = "PENDING"
         )
-        _reports.value = listOf(entry) + _reports.value
-        return id
+        _reports.value = listOf(item) + _reports.value
     }
 
-    fun updateLatestForDestination(
-        destination: String?,
-        statusCode: Int,
-        rawPduHex: String?,
-        fallbackBody: String? = null
+    fun recordDeliveryPdu(
+        destination: String,
+        messageBody: String,
+        rawPduHex: String
     ) {
-        val current = _reports.value
-        val targetIdx = current.indexOfFirst { r ->
-            destination.isNullOrBlank() || r.destination.endsWith(destination.takeLast(10))
-        }
-        if (targetIdx >= 0) {
-            val old = current[targetIdx]
-            val updated = old.copy(
-                timestampMs = System.currentTimeMillis(),
-                statusCode = statusCode,
-                rawPduHex = rawPduHex ?: old.rawPduHex
-            )
-            _reports.value = current.toMutableList().apply { set(targetIdx, updated) }
+        val cleanHex = rawPduHex.trim().uppercase()
+        val decoded = StatusReportDecoder.decodeHex(cleanHex)
+        val badge = "0x%02X".format(decoded.statusCode and 0xFF)
+        val current = _reports.value.toMutableList()
+        val pendingIdx = current.indexOfFirst { it.rawPduHex.isNullOrBlank() && samePhone(it.destination, destination) }
+        val updated = DeliveryReportRecord(
+            id = if (pendingIdx >= 0) current[pendingIdx].id else System.currentTimeMillis(),
+            destination = destination.ifBlank { if (pendingIdx >= 0) current[pendingIdx].destination else "UNKNOWN" },
+            messageBody = messageBody.ifBlank { if (pendingIdx >= 0) current[pendingIdx].messageBody else "" },
+            timestampMs = System.currentTimeMillis(),
+            rawPduHex = cleanHex,
+            statusCode = decoded.statusCode,
+            statusBadge = badge
+        )
+        if (pendingIdx >= 0) {
+            current[pendingIdx] = updated
         } else {
-            record(
-                destination = destination ?: "UNKNOWN",
-                messageBody = fallbackBody ?: "",
-                subscriptionId = -1,
-                statusCode = statusCode,
-                rawPduHex = rawPduHex
-            )
+            current.add(0, updated)
         }
+        _reports.value = current
     }
 
-    fun latestBadgeFor(address: String): String? {
-        val norm = address.filter { it.isDigit() }.takeLast(10)
-        if (norm.isEmpty()) return null
-        val match: CapturedReport? = _reports.value.firstOrNull { r: CapturedReport ->
-            r.destination.filter { it.isDigit() }.takeLast(10) == norm
-        }
-        return match?.statusBadge
-    }
-
-    fun clear() {
+    fun clearAll() {
         _reports.value = emptyList()
+    }
+
+    private fun samePhone(a: String, b: String): Boolean {
+        val da = a.filter { it.isDigit() }.takeLast(10)
+        val db = b.filter { it.isDigit() }.takeLast(10)
+        return da.isNotEmpty() && da == db
     }
 }

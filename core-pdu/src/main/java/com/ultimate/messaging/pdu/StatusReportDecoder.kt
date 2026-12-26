@@ -1,10 +1,16 @@
 package com.ultimate.messaging.pdu
 
 enum class PduSectionColor {
-    CYAN, BLUE, MAGENTA, AMBER, EMERALD, CRIMSON, MUTED
+    CYAN,
+    BLUE,
+    MAGENTA,
+    AMBER,
+    EMERALD,
+    CRIMSON,
+    MUTED
 }
 
-data class PduFieldBadge(
+data class PduSection(
     val label: String,
     val value: String,
     val color: PduSectionColor
@@ -12,121 +18,123 @@ data class PduFieldBadge(
 
 data class DecodedStatusReport(
     val rawHex: String,
-    val smsc: String,
-    val smscLookupTag: String,
     val messageRef: Int,
-    val recipient: String,
-    val scts: String,
-    val dischargeTime: String,
-    val statusByte: Int,
+    val statusCode: Int,
     val statusLabel: String,
-    val isPermanentError: Boolean,
-    val hasExtraBytes: Boolean,
-    val sections: List<PduFieldBadge>
+    val sections: List<PduSection>
 )
 
 object StatusReportDecoder {
-    fun decodeHex(hexInput: String): DecodedStatusReport {
-        val hex = hexInput.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }.uppercase()
-        val bytes = hex.chunked(2).filter { it.length == 2 }.map { it.toInt(16) }
-        if (bytes.size < 18) {
+    fun decodeHex(rawHex: String): DecodedStatusReport {
+        val hex = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+        val bytes = hex.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }
+        if (bytes.size < 4) {
             return DecodedStatusReport(
                 rawHex = hex,
-                smsc = "INVALID",
-                smscLookupTag = "TRUNCATED_PDU",
-                messageRef = -1,
-                recipient = "",
-                scts = "",
-                dischargeTime = "",
-                statusByte = -1,
-                statusLabel = "INVALID_PDU",
-                isPermanentError = false,
-                hasExtraBytes = false,
-                sections = listOf(PduFieldBadge("ERROR", "PDU too short", PduSectionColor.CRIMSON))
+                messageRef = 0,
+                statusCode = -1,
+                statusLabel = "TRUNCATED",
+                sections = listOf(
+                    PduSection("RAW_HEX", hex.ifBlank { "EMPTY" }, PduSectionColor.MUTED)
+                )
             )
         }
 
-        var idx = 0
-        val scaLen = bytes[idx++]
-        val scaTon = if (scaLen >= 1) bytes[idx] else 0
-        val smscDigits = if (scaLen > 1) bcdSwap(bytes.subList(idx + 1, (idx + scaLen).coerceAtMost(bytes.size))) else ""
-        idx = (1 + scaLen).coerceAtMost(bytes.size)
+        val smscLen = bytes[0].toInt() and 0xFF
+        val smscEnd = (1 + smscLen).coerceAtMost(bytes.size)
+        val smscHex = hex.substring(0, (smscEnd * 2).coerceAtMost(hex.length))
 
-        val hdr = bytes.getOrElse(idx++) { 0 }
-        val mms = if ((hdr and 0x04) != 0) "NO_MORE(1)" else "MORE(0)"
+        val tpIdx = smscEnd
+        val firstOctet = bytes.getOrNull(tpIdx)?.toInt()?.and(0xFF) ?: 0
+        val msgRef = bytes.getOrNull(tpIdx + 1)?.toInt()?.and(0xFF) ?: 0
 
-        val mr = bytes.getOrElse(idx++) { 0 }
-        val raLen = bytes.getOrElse(idx++) { 0 }
-        val raTon = bytes.getOrElse(idx++) { 0 }
-        val raBytesCount = (raLen + 1) / 2
-        val raDigits = bcdSwap(bytes.subList(idx, (idx + raBytesCount).coerceAtMost(bytes.size))).take(raLen)
-        idx = (idx + raBytesCount).coerceAtMost(bytes.size)
+        // Address (TP-RA) starts at tpIdx + 2
+        val addrLen = bytes.getOrNull(tpIdx + 2)?.toInt()?.and(0xFF) ?: 0
+        val addrType = bytes.getOrNull(tpIdx + 3)?.toInt()?.and(0xFF) ?: 0
+        val addrByteCount = (addrLen + 1) / 2
+        val addrStart = (tpIdx + 4).coerceAtMost(bytes.size)
+        val addrEnd = (addrStart + addrByteCount).coerceAtMost(bytes.size)
+        val addrBytes = if (addrEnd > addrStart) bytes.subList(addrStart, addrEnd) else emptyList()
+        val address = decodeSemiOctetBcd(addrBytes, addrType)
 
-        val scts = decodeTimestamp(bytes, idx); idx += 7
-        val dt = decodeTimestamp(bytes, idx); idx += 7
-        val st = bytes.getOrElse(idx++) { -1 }
-        val hasExtra = idx < bytes.size
+        // TP-SCTS (7 bytes) then TP-DT (7 bytes) then TP-ST (1 byte)
+        val sctsStart = addrEnd
+        val sctsEnd = (sctsStart + 7).coerceAtMost(bytes.size)
+        val scts = if (sctsEnd > sctsStart) decodeTimestamp(bytes.subList(sctsStart, sctsEnd)) else "N/A"
 
-        val (statusLabel, statusColor, isPerm) = when (st) {
-            0x00 -> Triple("DELIVERED (0x00)", PduSectionColor.EMERALD, false)
-            0x45 -> Triple("PERM_ERROR (0x45)", PduSectionColor.CRIMSON, true)
-            else -> Triple("STATUS 0x${st.toString(16).uppercase().padStart(2, '0')}", PduSectionColor.AMBER, st in 0x40..0x7F)
+        val dtStart = sctsEnd
+        val dtEnd = (dtStart + 7).coerceAtMost(bytes.size)
+        val dt = if (dtEnd > dtStart) decodeTimestamp(bytes.subList(dtStart, dtEnd)) else "N/A"
+
+        val statusIdx = dtEnd
+        val statusByte = if (statusIdx < bytes.size) {
+            bytes[statusIdx].toInt() and 0xFF
+        } else {
+            // Fallback for short/synthetic PDUs
+            bytes.last().toInt() and 0xFF
         }
 
-        val smscTag = when {
-            smscDigits.startsWith("91981005") -> "Airtel/Vi India [HARDCODED_PREFIX]"
-            else -> "UNMAPPED_SMSC"
-        }
+        val (statusLabel, statusColor) = classifyStatus(statusByte)
 
         val sections = listOf(
-            PduFieldBadge("SCA", "+$smscDigits (TON=${scaTon.toString(16).uppercase()})", PduSectionColor.CYAN),
-            PduFieldBadge("HDR", "MTI=02 $mms", PduSectionColor.BLUE),
-            PduFieldBadge("MR", "$mr (0x${mr.toString(16).uppercase().padStart(2, '0')})", PduSectionColor.MAGENTA),
-            PduFieldBadge("TO", "$raDigits (TON=${raTon.toString(16).uppercase()})", PduSectionColor.AMBER),
-            PduFieldBadge("SCTS/DT", "$scts | $dt", PduSectionColor.AMBER),
-            PduFieldBadge("ST", statusLabel, statusColor),
-            PduFieldBadge("EXTRA", if (hasExtra) "PRESENT" else "NONE (no TP-PI/UD)", PduSectionColor.MUTED)
+            PduSection("SMSC", if (smscLen == 0) "00 (None)" else "$smscHex (${smscLen}B)", PduSectionColor.CYAN),
+            PduSection("TP-MTI/FLAGS", "0x%02X".format(firstOctet), PduSectionColor.BLUE),
+            PduSection("TP-MR", "$msgRef (0x%02X)".format(msgRef), PduSectionColor.MAGENTA),
+            PduSection("TP-RA", address.ifBlank { "UNKNOWN" }, PduSectionColor.AMBER),
+            PduSection("TP-SCTS", scts, PduSectionColor.BLUE),
+            PduSection("TP-DT", dt, PduSectionColor.CYAN),
+            PduSection("TP-ST", "$statusLabel (0x%02X)".format(statusByte), statusColor)
         )
 
         return DecodedStatusReport(
             rawHex = hex,
-            smsc = "+$smscDigits",
-            smscLookupTag = smscTag,
-            messageRef = mr,
-            recipient = raDigits,
-            scts = scts,
-            dischargeTime = dt,
-            statusByte = st,
+            messageRef = msgRef,
+            statusCode = statusByte,
             statusLabel = statusLabel,
-            isPermanentError = isPerm,
-            hasExtraBytes = hasExtra,
             sections = sections
         )
     }
 
-    private fun bcdSwap(bytes: List<Int>): String = buildString {
-        for (b in bytes) {
-            val lo = b and 0x0F
-            val hi = (b ushr 4) and 0x0F
-            if (lo in 0..9) append(lo)
-            if (hi in 0..9) append(hi)
-        }
+    private fun classifyStatus(code: Int): Pair<String, PduSectionColor> = when {
+        code == 0x00 -> "DELIVERED" to PduSectionColor.EMERALD
+        code in 0x01..0x1F -> "SHORT_MSG_ACCEPTED" to PduSectionColor.EMERALD
+        code in 0x20..0x2F -> "TEMP_ERROR_RETRYING" to PduSectionColor.AMBER
+        code in 0x40..0x6F -> "PERM_ERROR_FAILED" to PduSectionColor.CRIMSON
+        else -> "STATUS_0x%02X".format(code and 0xFF) to PduSectionColor.MUTED
     }
 
-    private fun decodeTimestamp(bytes: List<Int>, offset: Int): String {
-        if (offset + 6 >= bytes.size) return "N/A"
-        fun swapByte(v: Int): String = "${(v and 0x0F)}${(v ushr 4) and 0x0F}"
-        val y = swapByte(bytes[offset])
-        val m = swapByte(bytes[offset + 1])
-        val d = swapByte(bytes[offset + 2])
-        val h = swapByte(bytes[offset + 3])
-        val min = swapByte(bytes[offset + 4])
-        val s = swapByte(bytes[offset + 5])
-        val tzRaw = bytes[offset + 6]
+    private fun decodeTimestamp(slice: List<Byte>): String {
+        if (slice.size < 7) return slice.joinToString("") { "%02X".format(it) }
+        fun swap(b: Byte): String {
+            val v = b.toInt() and 0xFF
+            val lo = v and 0x0F
+            val hi = (v ushr 4) and 0x0F
+            return "$lo$hi"
+        }
+        val yr = swap(slice[0])
+        val mo = swap(slice[1])
+        val dy = swap(slice[2])
+        val hr = swap(slice[3])
+        val mn = swap(slice[4])
+        val sc = swap(slice[5])
+        val tzRaw = slice[6].toInt() and 0xFF
         val sign = if ((tzRaw and 0x08) != 0) "-" else "+"
-        val qh = ((tzRaw and 0x0F) * 10) + ((tzRaw ushr 4) and 0x07)
-        val mins = qh * 15
-        val tzStr = "UTC$sign${(mins / 60).toString().padStart(2, '0')}:${(mins % 60).toString().padStart(2, '0')}"
-        return "20$y-$m-$d $h:$min:$s ($tzStr)"
+        val tzQuarters = ((tzRaw and 0x07) * 10) + ((tzRaw ushr 4) and 0x0F)
+        val tzHours = tzQuarters / 4
+        val tzMins = (tzQuarters % 4) * 15
+        return "20$yr-$mo-$dy $hr:$mn:$sc UTC$sign%02d:%02d".format(tzHours, tzMins)
+    }
+
+    private fun decodeSemiOctetBcd(bytes: List<Byte>, addrType: Int): String {
+        val sb = StringBuilder()
+        if ((addrType and 0x70) == 0x50) sb.append("+")
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            val lo = v and 0x0F
+            val hi = (v ushr 4) and 0x0F
+            if (lo <= 9) sb.append(lo)
+            if (hi <= 9) sb.append(hi)
+        }
+        return sb.toString()
     }
 }
