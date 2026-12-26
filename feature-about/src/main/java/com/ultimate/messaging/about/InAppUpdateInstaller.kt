@@ -29,7 +29,7 @@ object InAppUpdateInstaller {
         assetName: String = "ultimate-messaging-update.apk",
         bearerToken: String? = null,
         launchInstaller: Boolean = true,
-        onProgress: (Int) -> Unit
+        onProgress: (percent: Int, speedBytesPerSec: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val apkFile = cacheFileForRelease(context, releaseTag, assetName)
@@ -48,6 +48,10 @@ object InAppUpdateInstaller {
             conn.inputStream.use { input ->
                 val total = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
                 var readSoFar = 0L
+                var windowBytes = 0L
+                var windowStartNs = System.nanoTime()
+                var lastSpeedBps = 0L
+
                 FileOutputStream(apkFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
@@ -55,19 +59,29 @@ object InAppUpdateInstaller {
                         if (n <= 0) break
                         output.write(buf, 0, n)
                         readSoFar += n
-                        if (total > 0L) {
-                            val pct = ((readSoFar * 100L) / total).toInt().coerceIn(0, 100)
-                            withContext(Dispatchers.Main) { onProgress(pct) }
+                        windowBytes += n
+
+                        val nowNs = System.nanoTime()
+                        val elapsedNs = nowNs - windowStartNs
+                        if (elapsedNs >= 250_000_000L) {
+                            lastSpeedBps = (windowBytes * 1_000_000_000L) / elapsedNs
+                            windowBytes = 0L
+                            windowStartNs = nowNs
+                            if (total > 0L) {
+                                val pct = ((readSoFar * 100L) / total).toInt().coerceIn(0, 100)
+                                withContext(Dispatchers.Main) { onProgress(pct, lastSpeedBps) }
+                            }
                         }
                     }
                     output.flush()
+                    if (total > 0L) {
+                        withContext(Dispatchers.Main) { onProgress(100, lastSpeedBps) }
+                    }
                 }
             }
 
             if (launchInstaller) {
-                withContext(Dispatchers.Main) {
-                    installApk(context, apkFile)
-                }
+                withContext(Dispatchers.Main) { installApk(context, apkFile) }
             }
             apkFile
         }

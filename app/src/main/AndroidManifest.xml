@@ -30,7 +30,7 @@
         android:allowBackup="false"
         android:label="@string/app_name_with_version"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/UltimateMessagingTheme">
 
         <activity
             android:name=".MainActivity"

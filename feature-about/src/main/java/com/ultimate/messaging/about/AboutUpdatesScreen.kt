@@ -298,7 +298,10 @@ fun AboutUpdatesScreen(
             }
 
             val actionLabel = when (downloadStatus.phase) {
-                DownloadPhase.DOWNLOADING -> "Downloading (${downloadStatus.progress}%)..."
+                DownloadPhase.DOWNLOADING -> {
+                    val speedPart = if (downloadStatus.speedText.isNotBlank()) " • ${downloadStatus.speedText}" else ""
+                    "Downloading (${downloadStatus.progress}%$speedPart)..."
+                }
                 DownloadPhase.INSTALLING -> "Installing..."
                 DownloadPhase.READY_FOR_INSTALL -> "Install ${downloadStatus.tag.ifBlank { active.tagName }} APK"
                 DownloadPhase.IDLE, DownloadPhase.FAILED -> when (selectedRelation) {

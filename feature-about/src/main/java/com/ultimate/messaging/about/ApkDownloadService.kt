@@ -32,6 +32,7 @@ enum class DownloadPhase {
 data class DownloadStatus(
     val phase: DownloadPhase = DownloadPhase.IDLE,
     val progress: Int = 0,
+    val speedText: String = "",
     val tag: String = "",
     val filePath: String? = null,
     val message: String = "",
@@ -97,17 +98,19 @@ class ApkDownloadService : Service() {
                         releaseTag = tag,
                         assetName = assetName,
                         launchInstaller = false,
-                        onProgress = { pct ->
+                        onProgress = { pct, bps ->
+                            val speed = formatSpeed(bps)
                             _status.value = DownloadStatus(
                                 phase = DownloadPhase.DOWNLOADING,
                                 progress = pct,
+                                speedText = speed,
                                 tag = tag,
-                                message = "Downloading $tag: $pct%",
+                                message = "Downloading $tag: $pct% ($speed)",
                                 forDowngrade = forDowngrade
                             )
                             updateNotification(
                                 title = "Downloading $tag",
-                                text = "Downloading APK: $pct%",
+                                text = "Downloading APK: $pct% • $speed",
                                 progress = pct,
                                 indeterminate = false
                             )
@@ -179,6 +182,13 @@ class ApkDownloadService : Service() {
         currentJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun formatSpeed(bytesPerSec: Long): String = when {
+        bytesPerSec >= 1_048_576L -> String.format("%.1f MB/s", bytesPerSec / 1_048_576.0)
+        bytesPerSec >= 1_024L -> String.format("%.0f KB/s", bytesPerSec / 1_024.0)
+        bytesPerSec > 0L -> "$bytesPerSec B/s"
+        else -> "Calculating..."
     }
 
     private fun ensureChannel() {
