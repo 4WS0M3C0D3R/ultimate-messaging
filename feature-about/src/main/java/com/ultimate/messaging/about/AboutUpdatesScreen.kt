@@ -31,11 +31,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +87,15 @@ fun AboutUpdatesScreen(
 
     var autoCheck15m by remember { mutableStateOf(AutoUpdatePrefs.isEnabled(context)) }
     var lastCheckMs by remember { mutableLongStateOf(AutoUpdatePrefs.getLastCheckMs(context)) }
+    var checkIntervalMinutes by remember {
+        mutableIntStateOf(AutoUpdatePrefs.getCheckIntervalMinutes(context))
+    }
+
+    fun formatInterval(minutes: Int): String = when {
+        minutes < 60 -> "${minutes} min"
+        minutes % 60 == 0 -> "${minutes / 60} hr"
+        else -> "${minutes / 60} hr ${minutes % 60} min"
+    }
     var lastCachedTag by remember { mutableStateOf(AutoUpdatePrefs.getLastLatestTag(context)) }
     var autoDownload by remember { mutableStateOf(AutoUpdatePrefs.isAutoDownloadEnabled(context)) }
     var networkPolicy by remember { mutableStateOf(AutoUpdatePrefs.getNetworkPolicy(context)) }
@@ -134,7 +145,7 @@ fun AboutUpdatesScreen(
         UpdateCheckWorker.syncSchedule(context, repoSlug, enabled)
         Toast.makeText(
             context,
-            if (enabled) "Auto-update check enabled (every 15 min)" else "Auto-update check disabled",
+            if (enabled) "Auto-update check enabled (every ${formatInterval(checkIntervalMinutes)})" else "Auto-update check disabled",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -268,7 +279,7 @@ fun AboutUpdatesScreen(
             )
             Spacer(Modifier.width(8.dp))
             Column {
-                Text("Auto-check for updates (every 15 min)")
+                Text("Auto-check for updates (every ${formatInterval(checkIntervalMinutes)})")
                 val lastCheckText = if (lastCheckMs > 0L) {
                     val formatted = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(lastCheckMs))
                     val tagPart = if (lastCachedTag.isNotBlank()) " • latest $lastCachedTag" else ""
@@ -278,6 +289,32 @@ fun AboutUpdatesScreen(
                 }
                 Text(lastCheckText, style = MaterialTheme.typography.bodySmall)
             }
+        }
+
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            val floorNote = if (checkIntervalMinutes < 15) " (Android WorkManager runs ≥15 min)" else ""
+            Text(
+                text = "Check interval: ${formatInterval(checkIntervalMinutes)}$floorNote",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Slider(
+                value = checkIntervalMinutes.toFloat(),
+                onValueChange = { raw ->
+                    checkIntervalMinutes = raw.toInt().coerceIn(
+                        AutoUpdatePrefs.MIN_CHECK_INTERVAL_MINUTES,
+                        AutoUpdatePrefs.MAX_CHECK_INTERVAL_MINUTES
+                    )
+                },
+                onValueChangeFinished = {
+                    AutoUpdatePrefs.setCheckIntervalMinutes(context, checkIntervalMinutes)
+                    if (autoCheck15m) {
+                        UpdateCheckWorker.syncSchedule(context, repoSlug, true)
+                    }
+                },
+                valueRange = AutoUpdatePrefs.MIN_CHECK_INTERVAL_MINUTES.toFloat()..
+                    AutoUpdatePrefs.MAX_CHECK_INTERVAL_MINUTES.toFloat(),
+                enabled = autoCheck15m
+            )
         }
 
         Row(

@@ -88,11 +88,13 @@ class UpdateCheckWorker(
                 .setRequiredNetworkType(networkType)
                 .build()
 
-            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(15, TimeUnit.MINUTES)
+            val requestedMinutes = AutoUpdatePrefs.getCheckIntervalMinutes(context)
+            val effectiveMinutes = requestedMinutes.coerceAtLeast(15).toLong()
+
+            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(effectiveMinutes, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .setInputData(workDataOf(KEY_REPO_SLUG to repoSlug))
                 .build()
-
             wm.enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,
                 ExistingPeriodicWorkPolicy.UPDATE,

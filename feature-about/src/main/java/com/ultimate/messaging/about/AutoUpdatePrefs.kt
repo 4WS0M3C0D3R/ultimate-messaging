@@ -16,6 +16,10 @@ enum class UpdateNetworkPolicy(val wireValue: String, val label: String) {
 object AutoUpdatePrefs {
     private const val PREFS_NAME = "ultimate_update_prefs"
     private const val KEY_AUTO_UPDATE_15M = "auto_update_15m"
+    private const val KEY_CHECK_INTERVAL_MINUTES = "update_check_interval_minutes"
+    const val MIN_CHECK_INTERVAL_MINUTES = 5
+    const val MAX_CHECK_INTERVAL_MINUTES = 1440 // 24 hours
+    const val DEFAULT_CHECK_INTERVAL_MINUTES = 15
     private const val KEY_AUTO_DOWNLOAD = "auto_download_apk"
     private const val KEY_NETWORK_POLICY = "update_network_policy"
     private const val KEY_LAST_CHECK_MS = "last_update_check_ms"
@@ -35,6 +39,16 @@ object AutoUpdatePrefs {
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_UPDATE_15M, enabled).commit()
+    }
+
+    fun getCheckIntervalMinutes(context: Context): Int =
+        prefs(context)
+            .getInt(KEY_CHECK_INTERVAL_MINUTES, DEFAULT_CHECK_INTERVAL_MINUTES)
+            .coerceIn(MIN_CHECK_INTERVAL_MINUTES, MAX_CHECK_INTERVAL_MINUTES)
+
+    fun setCheckIntervalMinutes(context: Context, minutes: Int) {
+        val clamped = minutes.coerceIn(MIN_CHECK_INTERVAL_MINUTES, MAX_CHECK_INTERVAL_MINUTES)
+        prefs(context).edit().putInt(KEY_CHECK_INTERVAL_MINUTES, clamped).commit()
     }
 
     fun isAutoDownloadEnabled(context: Context): Boolean =
