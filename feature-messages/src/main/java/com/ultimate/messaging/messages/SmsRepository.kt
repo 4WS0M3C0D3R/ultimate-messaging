@@ -8,6 +8,14 @@ import android.provider.Telephony
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class TrashSortOrder(val label: String) {
+    LIFO("LIFO"),
+    FIFO("FIFO"),
+    SENDER("Sender"),
+    DATE("Msg Date"),
+    SIZE("Size")
+}
+
 data class SmsRecord(
     val id: Long,
     val address: String,
@@ -18,22 +26,52 @@ data class SmsRecord(
     val status: Int = -1
 )
 
+private data class TrashEntry(
+    val record: SmsRecord,
+    val trashSeq: Long,
+    val trashedAtMs: Long
+)
+
 object SmsRepository {
     private const val PREFS_NAME = "ultimate_trash_store"
     private const val KEY_TRASH = "items_json"
     private const val KEY_HIDDEN = "hidden_keys_json"
+    private const val KEY_TRASH_SEQ = "trash_seq_counter"
+    private const val KEY_TRASH_SORT = "trash_sort_order"
 
     private fun recordKey(r: SmsRecord): String =
         "${r.type}|${r.id}|${r.dateMs}|${r.address.trim()}|${r.body.hashCode()}"
 
-    private fun loadTrashItems(context: Context): MutableList<SmsRecord> {
+    fun getTrashSortOrder(context: Context): TrashSortOrder {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_TRASH_SORT, TrashSortOrder.LIFO.name)
+        return runCatching { TrashSortOrder.valueOf(raw ?: TrashSortOrder.LIFO.name) }
+            .getOrDefault(TrashSortOrder.LIFO)
+    }
+
+    fun setTrashSortOrder(context: Context, order: TrashSortOrder) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TRASH_SORT, order.name)
+            .apply()
+    }
+
+    private fun nextTrashSeq(context: Context): Long {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val next = prefs.getLong(KEY_TRASH_SEQ, 0L) + 1L
+        prefs.edit().putLong(KEY_TRASH_SEQ, next).apply()
+        return next
+    }
+
+    private fun loadTrashEntries(context: Context): MutableList<TrashEntry> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_TRASH, null) ?: return mutableListOf()
         return runCatching {
             val arr = JSONArray(raw)
-            MutableList(arr.length()) { i ->
+            val total = arr.length()
+            MutableList(total) { i ->
                 val o = arr.getJSONObject(i)
-                SmsRecord(
+                val rec = SmsRecord(
                     id = o.optLong("id", 0L),
                     address = o.optString("address", ""),
                     body = o.optString("body", ""),
@@ -42,13 +80,19 @@ object SmsRepository {
                     type = o.optInt("type", 0),
                     status = o.optInt("status", -1)
                 )
+                // Legacy entries were stored newest-first at index 0; map fallback seq accordingly.
+                val fallbackSeq = (total - i).toLong()
+                val seq = if (o.has("trashSeq")) o.optLong("trashSeq", fallbackSeq) else fallbackSeq
+                val trashedAt = if (o.has("trashedAtMs")) o.optLong("trashedAtMs", rec.dateMs) else rec.dateMs
+                TrashEntry(record = rec, trashSeq = seq, trashedAtMs = trashedAt)
             }
         }.getOrElse { mutableListOf() }
     }
 
-    private fun saveTrashItems(context: Context, items: List<SmsRecord>) {
+    private fun saveTrashEntries(context: Context, entries: List<TrashEntry>) {
         val arr = JSONArray()
-        items.forEach { r ->
+        entries.forEach { entry ->
+            val r = entry.record
             arr.put(
                 JSONObject().apply {
                     put("id", r.id)
@@ -58,6 +102,8 @@ object SmsRepository {
                     put("subId", r.subscriptionId)
                     put("type", r.type)
                     put("status", r.status)
+                    put("trashSeq", entry.trashSeq)
+                    put("trashedAtMs", entry.trashedAtMs)
                 }
             )
         }
@@ -90,6 +136,30 @@ object SmsRepository {
             .apply()
     }
 
+    private fun sortTrashEntries(entries: List<TrashEntry>, order: TrashSortOrder): List<TrashEntry> =
+        when (order) {
+            TrashSortOrder.LIFO -> entries.sortedWith(
+                compareByDescending<TrashEntry> { it.trashSeq }
+                    .thenByDescending { it.trashedAtMs }
+            )
+            TrashSortOrder.FIFO -> entries.sortedWith(
+                compareBy<TrashEntry> { it.trashSeq }
+                    .thenBy { it.trashedAtMs }
+            )
+            TrashSortOrder.SENDER -> entries.sortedWith(
+                compareBy<TrashEntry> { it.record.address.trim().lowercase() }
+                    .thenByDescending { it.trashSeq }
+            )
+            TrashSortOrder.DATE -> entries.sortedWith(
+                compareByDescending<TrashEntry> { it.record.dateMs }
+                    .thenByDescending { it.trashSeq }
+            )
+            TrashSortOrder.SIZE -> entries.sortedWith(
+                compareByDescending<TrashEntry> { it.record.body.length }
+                    .thenByDescending { it.trashSeq }
+            )
+        }
+
     fun moveToTrash(context: Context, record: SmsRecord, folderIndex: Int): Boolean {
         val normalizedType = when (folderIndex) {
             0 -> Telephony.Sms.MESSAGE_TYPE_INBOX
@@ -98,11 +168,16 @@ object SmsRepository {
             else -> if (record.type != 0) record.type else Telephony.Sms.MESSAGE_TYPE_INBOX
         }
         val trashedRecord = record.copy(type = normalizedType)
+        val newEntry = TrashEntry(
+            record = trashedRecord,
+            trashSeq = nextTrashSeq(context),
+            trashedAtMs = System.currentTimeMillis()
+        )
 
-        val current = loadTrashItems(context)
-        current.removeAll { recordKey(it) == recordKey(trashedRecord) }
-        current.add(0, trashedRecord)
-        saveTrashItems(context, current)
+        val current = loadTrashEntries(context)
+        current.removeAll { recordKey(it.record) == recordKey(trashedRecord) }
+        current.add(0, newEntry)
+        saveTrashEntries(context, current)
 
         val hidden = loadHiddenKeys(context)
         hidden.add(recordKey(trashedRecord))
@@ -132,11 +207,13 @@ object SmsRepository {
     }
 
     fun restoreFromTrash(context: Context, record: SmsRecord): Boolean {
-        val current = loadTrashItems(context)
+        val current = loadTrashEntries(context)
         val key = recordKey(record)
-        val removed = current.removeAll { recordKey(it) == key || (it.id == record.id && it.dateMs == record.dateMs) }
+        val removed = current.removeAll {
+            recordKey(it.record) == key || (it.record.id == record.id && it.record.dateMs == record.dateMs)
+        }
         if (!removed) return false
-        saveTrashItems(context, current)
+        saveTrashEntries(context, current)
 
         val hidden = loadHiddenKeys(context)
         hidden.remove(key)
@@ -159,11 +236,13 @@ object SmsRepository {
 
     fun editMessage(context: Context, record: SmsRecord, folderIndex: Int, newBody: String): Boolean {
         if (folderIndex == 3) {
-            val current = loadTrashItems(context)
-            val idx = current.indexOfFirst { recordKey(it) == recordKey(record) || (it.id == record.id && it.dateMs == record.dateMs) }
+            val current = loadTrashEntries(context)
+            val idx = current.indexOfFirst {
+                recordKey(it.record) == recordKey(record) || (it.record.id == record.id && it.record.dateMs == record.dateMs)
+            }
             if (idx < 0) return false
-            current[idx] = current[idx].copy(body = newBody)
-            saveTrashItems(context, current)
+            current[idx] = current[idx].copy(record = current[idx].record.copy(body = newBody))
+            saveTrashEntries(context, current)
             return true
         }
         if (record.id <= 0L) return false
@@ -182,25 +261,34 @@ object SmsRepository {
 
     fun deletePermanently(context: Context, record: SmsRecord) {
         val targetKey = recordKey(record)
-        val current = loadTrashItems(context)
-        val idx = current.indexOfFirst { recordKey(it) == targetKey }
+        val current = loadTrashEntries(context)
+        val idx = current.indexOfFirst { recordKey(it.record) == targetKey }
         if (idx >= 0) {
             current.removeAt(idx)
         } else {
-            current.removeAll { it.id == record.id && it.dateMs == record.dateMs && it.subscriptionId == record.subscriptionId }
+            current.removeAll {
+                it.record.id == record.id &&
+                    it.record.dateMs == record.dateMs &&
+                    it.record.subscriptionId == record.subscriptionId
+            }
         }
-        saveTrashItems(context, current)
+        saveTrashEntries(context, current)
 
         val hidden = loadHiddenKeys(context)
         hidden.remove(targetKey)
         saveHiddenKeys(context, hidden)
     }
 
-    fun loadFolder(context: Context, folderIndex: Int, subscriptionId: Int): List<SmsRecord> {
+    fun loadFolder(
+        context: Context,
+        folderIndex: Int,
+        subscriptionId: Int,
+        trashSortOrder: TrashSortOrder = TrashSortOrder.LIFO
+    ): List<SmsRecord> {
         if (folderIndex == 3) {
-            val items = loadTrashItems(context)
-            if (subscriptionId < 0) return items
-            return items.filter { it.subscriptionId == subscriptionId }
+            val entries = loadTrashEntries(context)
+            val filtered = if (subscriptionId < 0) entries else entries.filter { it.record.subscriptionId == subscriptionId }
+            return sortTrashEntries(filtered, trashSortOrder).map { it.record }
         }
         val uri: Uri = when (folderIndex) {
             0 -> Telephony.Sms.Inbox.CONTENT_URI

@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -69,6 +71,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     var selectedSimIndex by remember { mutableIntStateOf(0) }
     val folders = listOf("Inbox", "Outbox", "Sent", "Trash")
     var selectedFolder by remember { mutableIntStateOf(0) }
+    var trashSortOrder by remember { mutableStateOf(SmsRepository.getTrashSortOrder(context)) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var messages by remember { mutableStateOf<List<SmsRecord>>(emptyList()) }
 
@@ -83,12 +86,12 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     val currentSubId = activeSims.getOrNull(selectedSimIndex)?.subscriptionId ?: -1
     val capturedReports by DeliveryReportStore.reports.collectAsState()
 
-    LaunchedEffect(selectedFolder, currentSubId, hasSmsPerms, refreshTick) {
+    LaunchedEffect(selectedFolder, currentSubId, hasSmsPerms, refreshTick, trashSortOrder) {
         isDefault = isDefaultSmsApp(context)
         hasSmsPerms = hasSmsPermissions(context)
         messages = runCatching {
             if (hasSmsPerms || selectedFolder == 3) {
-                SmsRepository.loadFolder(context, selectedFolder, currentSubId)
+                SmsRepository.loadFolder(context, selectedFolder, currentSubId, trashSortOrder)
             } else {
                 emptyList()
             }
@@ -289,6 +292,21 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                 }
             }
 
+            if (selectedFolder == 3) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(TrashSortOrder.entries) { order ->
+                        FilterChip(
+                            selected = trashSortOrder == order,
+                            onClick = {
+                                trashSortOrder = order
+                                SmsRepository.setTrashSortOrder(context, order)
+                            },
+                            label = { Text(order.label) }
+                        )
+                    }
+                }
+            }
+
             if (messages.isEmpty()) {
                 Text(
                     "No messages in ${folders[selectedFolder]} yet.",
@@ -300,7 +318,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(
                         items = messages,
-                        key = { idx, it -> "${selectedFolder}_${idx}_${it.id}_${it.dateMs}" }
+                        key = { idx, it -> "${selectedFolder}_${trashSortOrder.name}_${idx}_${it.id}_${it.dateMs}" }
                     ) { _, msg ->
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Row(
