@@ -100,19 +100,16 @@ private fun escapeJson(value: String): String = buildString(value.length + 8) {
     append('"')
     for (ch in value) {
         when (ch) {
-            '\' -> append("\\")
-            '"' -> append("\"")
-            '
-' -> append("\n")
-            '
-' -> append("\r")
-            '	' -> append("\t")
+            '\\' -> append("\\\\")
+            '\"' -> append("\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
             else -> append(ch)
         }
     }
     append('"')
 }
-
 private fun buildColorCodedHex(rawHex: String): AnnotatedString {
     val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
     if (clean.isEmpty()) return AnnotatedString("NO_RAW_PDU")
