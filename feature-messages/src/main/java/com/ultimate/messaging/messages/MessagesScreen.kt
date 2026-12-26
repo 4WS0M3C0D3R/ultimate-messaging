@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,10 +40,9 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import com.ultimate.messaging.pdu.DeliveryReportStore
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.ultimate.messaging.pdu.DeliveryReportStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,11 +77,16 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     var messageBody by remember { mutableStateOf("") }
     var requestReport by remember { mutableStateOf(true) }
 
+    var editingRecord by remember { mutableStateOf<SmsRecord?>(null) }
+    var editBody by remember { mutableStateOf("") }
+
     val currentSubId = activeSims.getOrNull(selectedSimIndex)?.subscriptionId ?: -1
     val capturedReports by DeliveryReportStore.reports.collectAsState()
 
     LaunchedEffect(selectedFolder, currentSubId, hasSmsPerms, refreshTick) {
-        messages = if (hasSmsPerms) {
+        isDefault = isDefaultSmsApp(context)
+        hasSmsPerms = hasSmsPermissions(context)
+        messages = if (hasSmsPerms || selectedFolder == 3) {
             SmsRepository.loadFolder(context, selectedFolder, currentSubId)
         } else {
             emptyList()
@@ -156,7 +162,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                         recipient = ""
                         messageBody = ""
                         showComposer = false
-                        selectedFolder = 2 // Jump to Sent
+                        selectedFolder = 2
                         refreshTick++
                     }.onFailure { err ->
                         Toast.makeText(context, "Send failed: ${err.message ?: "error"}", Toast.LENGTH_SHORT).show()
@@ -167,6 +173,33 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
             },
             dismissButton = {
                 TextButton(onClick = { showComposer = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    editingRecord?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingRecord = null },
+            title = { Text("Edit Message") },
+            text = {
+                OutlinedTextField(
+                    value = editBody,
+                    onValueChange = { editBody = it },
+                    label = { Text("Message body") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val ok = SmsRepository.editMessage(context, target, selectedFolder, editBody)
+                    Toast.makeText(context, if (ok) "Updated :)" else "SORRY :(", Toast.LENGTH_SHORT).show()
+                    editingRecord = null
+                    refreshTick++
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingRecord = null }) { Text("Cancel") }
             }
         )
     }
@@ -198,25 +231,29 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
 
             if (!isDefault || !hasSmsPerms) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val rm = context.getSystemService(RoleManager::class.java)
-                            val intent = rm?.createRequestRoleIntent(RoleManager.ROLE_SMS)
-                            if (intent != null) roleLauncher.launch(intent)
-                        }
-                    }) { Text("Set Default SMS") }
-                    OutlinedButton(onClick = {
-                        permissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.READ_SMS,
-                                Manifest.permission.RECEIVE_SMS,
-                                Manifest.permission.SEND_SMS,
-                                Manifest.permission.RECEIVE_MMS,
-                                Manifest.permission.RECEIVE_WAP_PUSH,
-                                Manifest.permission.READ_PHONE_STATE
+                    if (!isDefault) {
+                        Button(onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val rm = context.getSystemService(RoleManager::class.java)
+                                val intent = rm?.createRequestRoleIntent(RoleManager.ROLE_SMS)
+                                if (intent != null) roleLauncher.launch(intent)
+                            }
+                        }) { Text("Set Default SMS") }
+                    }
+                    if (!hasSmsPerms) {
+                        OutlinedButton(onClick = {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_SMS,
+                                    Manifest.permission.RECEIVE_SMS,
+                                    Manifest.permission.SEND_SMS,
+                                    Manifest.permission.RECEIVE_MMS,
+                                    Manifest.permission.RECEIVE_WAP_PUSH,
+                                    Manifest.permission.READ_PHONE_STATE
+                                )
                             )
-                        )
-                    }) { Text("Allow SMS") }
+                        }) { Text("Allow SMS") }
+                    }
                     OutlinedButton(onClick = {
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.fromParts("package", context.packageName, null)
@@ -282,15 +319,35 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                                     )
                                     Text(msg.body, style = MaterialTheme.typography.bodyMedium)
                                 }
-                                IconButton(onClick = {
-                                    if (selectedFolder != 3) {
-                                        SmsRepository.moveToTrash(context, msg, selectedFolder)
-                                    } else {
-                                        SmsRepository.deletePermanently(context, msg)
+                                Row {
+                                    IconButton(onClick = {
+                                        editingRecord = msg
+                                        editBody = msg.body
+                                    }) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit message")
                                     }
-                                    refreshTick++
-                                }) {
-                                    Icon(Icons.Outlined.Delete, contentDescription = if (selectedFolder != 3) "Move to Trash" else "Delete permanently")
+                                    if (selectedFolder == 3) {
+                                        IconButton(onClick = {
+                                            val ok = SmsRepository.restoreFromTrash(context, msg)
+                                            Toast.makeText(context, if (ok) "Restored :)" else "SORRY :(", Toast.LENGTH_SHORT).show()
+                                            refreshTick++
+                                        }) {
+                                            Icon(Icons.Outlined.Restore, contentDescription = "Restore")
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        if (selectedFolder != 3) {
+                                            SmsRepository.moveToTrash(context, msg, selectedFolder)
+                                        } else {
+                                            SmsRepository.deletePermanently(context, msg)
+                                        }
+                                        refreshTick++
+                                    }) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = if (selectedFolder != 3) "Move to Trash" else "Delete permanently"
+                                        )
+                                    }
                                 }
                             }
                         }

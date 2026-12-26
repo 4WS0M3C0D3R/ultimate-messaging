@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ultimate.messaging.pdu.DeliveryReportStore
+import com.ultimate.messaging.pdu.IncomingCaptureStore
 import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.StatusReportDecoder
 import kotlinx.coroutines.delay
@@ -78,8 +79,8 @@ private fun escapeJson(value: String): String = buildString(value.length + 8) {
     append('"')
     for (ch in value) {
         when (ch) {
-            '\\' -> append("\\\\")
-            '"' -> append("\\\"")
+            '\' -> append("\\")
+            '"' -> append("\"")
             '\n' -> append("\\n")
             '\r' -> append("\\r")
             '\t' -> append("\\t")
@@ -192,12 +193,19 @@ private fun FieldReferenceSection(
 fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val captured by DeliveryReportStore.reports.collectAsState()
+    val smsDelivers by IncomingCaptureStore.smsDelivers.collectAsState()
+    val mmsEvents by IncomingCaptureStore.mmsEvents.collectAsState()
+
     val selected = remember { mutableStateMapOf<Long, Boolean>() }
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     var activeInfo by remember { mutableStateOf<PduFieldSpec?>(null) }
     var protocol by remember { mutableStateOf(LabProtocol.STATUS_REPORT) }
     var filter by remember { mutableStateOf(LabFilter.ALL) }
     var exportFormat by remember { mutableStateOf(ExportFormat.TSV) }
+
+    LaunchedEffect(protocol, filter) {
+        selected.clear()
+    }
 
     val activeCopyKey = copiedKeys.entries.firstOrNull { it.value }?.key
     LaunchedEffect(activeCopyKey) {
@@ -247,15 +255,21 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Delivery Report Lab", style = MaterialTheme.typography.headlineSmall)
-            if (protocol == LabProtocol.STATUS_REPORT) {
-                Button(
-                    enabled = captured.isNotEmpty(),
-                    onClick = {
-                        val chosen = captured.filter { selected[it.id] == true }
-                        if (chosen.isEmpty()) {
-                            Toast.makeText(context, "Select at least one report", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val exportText = when (exportFormat) {
+            Button(
+                enabled = when (protocol) {
+                    LabProtocol.STATUS_REPORT -> captured.isNotEmpty()
+                    LabProtocol.SMS_DELIVER -> smsDelivers.isNotEmpty() || PduFieldCatalog.incomingSmsDeliverSpecs.isNotEmpty()
+                    LabProtocol.MMS -> mmsEvents.isNotEmpty() || PduFieldCatalog.incomingMmsSpecs.isNotEmpty()
+                },
+                onClick = {
+                    val exportText = when (protocol) {
+                        LabProtocol.STATUS_REPORT -> {
+                            val chosen = captured.filter { selected[it.id] == true }
+                            if (chosen.isEmpty()) {
+                                Toast.makeText(context, "Select at least one report", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            when (exportFormat) {
                                 ExportFormat.TSV -> chosen.joinToString("\n\n") { entry ->
                                     val hex = entry.rawPduHex
                                     if (!hex.isNullOrBlank()) {
@@ -285,12 +299,44 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     }
                                 }
                             }
-                            triggerCopy("export_selected", "Selected Reports (${exportFormat.name})", exportText)
+                        }
+                        LabProtocol.SMS_DELIVER -> {
+                            if (smsDelivers.isNotEmpty()) {
+                                when (exportFormat) {
+                                    ExportFormat.TSV -> smsDelivers.joinToString("\n") {
+                                        "${it.id}\t${it.originator}\t${it.subscriptionId}\t${it.rawPduHex}\t${it.body}"
+                                    }
+                                    ExportFormat.JSON -> smsDelivers.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
+                                        "{\"id\":${it.id},\"origin\":${escapeJson(it.originator)},\"subId\":${it.subscriptionId},\"pdu\":${escapeJson(it.rawPduHex)},\"body\":${escapeJson(it.body)}}"
+                                    }
+                                }
+                            } else {
+                                PduFieldCatalog.incomingSmsDeliverSpecs.joinToString("\n") {
+                                    "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
+                                }
+                            }
+                        }
+                        LabProtocol.MMS -> {
+                            if (mmsEvents.isNotEmpty()) {
+                                when (exportFormat) {
+                                    ExportFormat.TSV -> mmsEvents.joinToString("\n") {
+                                        "${it.id}\t${it.messageType}\t${it.transactionId}\t${it.sizeBytes}\t${it.contentLocation}"
+                                    }
+                                    ExportFormat.JSON -> mmsEvents.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
+                                        "{\"id\":${it.id},\"type\":${escapeJson(it.messageType)},\"txId\":${escapeJson(it.transactionId)},\"size\":${it.sizeBytes},\"url\":${escapeJson(it.contentLocation)}}"
+                                    }
+                                }
+                            } else {
+                                PduFieldCatalog.incomingMmsSpecs.joinToString("\n") {
+                                    "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
+                                }
+                            }
                         }
                     }
-                ) {
-                    Text("Export ${exportFormat.name}")
+                    triggerCopy("export_${protocol.name}", "${protocol.label} (${exportFormat.name})", exportText)
                 }
+            ) {
+                Text("Export ${exportFormat.name}")
             }
         }
 
@@ -310,6 +356,17 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
 
         when (protocol) {
             LabProtocol.SMS_DELIVER -> {
+                if (smsDelivers.isNotEmpty()) {
+                    smsDelivers.forEach { item ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("From: ${item.originator} • SIM ${item.subscriptionId}", style = MaterialTheme.typography.titleSmall)
+                                Text(item.body, style = MaterialTheme.typography.bodyMedium)
+                                Text(item.rawPduHex.ifBlank { "NO_RAW_PDU" }, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
                 FieldReferenceSection(
                     title = "Incoming SMS (SMS-DELIVER) PDU Fields",
                     specs = PduFieldCatalog.incomingSmsDeliverSpecs,
@@ -319,6 +376,17 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 )
             }
             LabProtocol.MMS -> {
+                if (mmsEvents.isNotEmpty()) {
+                    mmsEvents.forEach { ev ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("${ev.messageType} • ${ev.sizeBytes} bytes", style = MaterialTheme.typography.titleSmall)
+                                if (ev.transactionId.isNotBlank()) Text("TxID: ${ev.transactionId}", style = MaterialTheme.typography.bodySmall)
+                                if (ev.contentLocation.isNotBlank()) Text("URL: ${ev.contentLocation}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
                 FieldReferenceSection(
                     title = "Incoming MMS (M-Notification.ind / M-Retrieve.conf / M-Delivery.ind)",
                     specs = PduFieldCatalog.incomingMmsSpecs,
@@ -455,10 +523,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 }
 
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                        .padding(6.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant).padding(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))

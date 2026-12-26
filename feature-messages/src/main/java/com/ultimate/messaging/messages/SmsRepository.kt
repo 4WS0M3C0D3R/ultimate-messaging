@@ -1,6 +1,7 @@
 package com.ultimate.messaging.messages
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.Telephony
@@ -78,6 +79,50 @@ object SmsRepository {
                 context.contentResolver.delete(ContentUris.withAppendedId(baseUri, record.id), null, null)
             }
         }
+    }
+
+    fun restoreFromTrash(context: Context, record: SmsRecord): Boolean {
+        val current = loadTrashItems(context)
+        val removed = current.removeAll { it.id == record.id && it.dateMs == record.dateMs }
+        if (!removed) return false
+        saveTrashItems(context, current)
+
+        val targetUri = when (record.type) {
+            Telephony.Sms.MESSAGE_TYPE_SENT -> Telephony.Sms.Sent.CONTENT_URI
+            Telephony.Sms.MESSAGE_TYPE_OUTBOX -> Telephony.Sms.Outbox.CONTENT_URI
+            else -> Telephony.Sms.Inbox.CONTENT_URI
+        }
+        val values = ContentValues().apply {
+            put(Telephony.Sms.ADDRESS, record.address)
+            put(Telephony.Sms.BODY, record.body)
+            put(Telephony.Sms.DATE, record.dateMs)
+            put(Telephony.Sms.TYPE, if (record.type == 0) Telephony.Sms.MESSAGE_TYPE_INBOX else record.type)
+            if (record.subscriptionId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, record.subscriptionId)
+        }
+        return runCatching { context.contentResolver.insert(targetUri, values) != null }.getOrDefault(false)
+    }
+
+    fun editMessage(context: Context, record: SmsRecord, folderIndex: Int, newBody: String): Boolean {
+        if (folderIndex == 3) {
+            val current = loadTrashItems(context)
+            val idx = current.indexOfFirst { it.id == record.id && it.dateMs == record.dateMs }
+            if (idx < 0) return false
+            current[idx] = current[idx].copy(body = newBody)
+            saveTrashItems(context, current)
+            return true
+        }
+        if (record.id <= 0L) return false
+        val baseUri = when (folderIndex) {
+            0 -> Telephony.Sms.Inbox.CONTENT_URI
+            1 -> Telephony.Sms.Outbox.CONTENT_URI
+            2 -> Telephony.Sms.Sent.CONTENT_URI
+            else -> Telephony.Sms.CONTENT_URI
+        }
+        val values = ContentValues().apply { put(Telephony.Sms.BODY, newBody) }
+        val updated = runCatching {
+            context.contentResolver.update(ContentUris.withAppendedId(baseUri, record.id), values, null, null)
+        }.getOrDefault(0)
+        return updated > 0
     }
 
     fun deletePermanently(context: Context, record: SmsRecord) {
