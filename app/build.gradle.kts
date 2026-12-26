@@ -108,6 +108,7 @@ dependencies {
     implementation(project(":feature-privileged"))
     implementation(project(":feature-about"))
     implementation(project(":feature-call"))
+    implementation(project(":feature-special-sms"))
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.biometric:biometric:1.2.0-alpha05")

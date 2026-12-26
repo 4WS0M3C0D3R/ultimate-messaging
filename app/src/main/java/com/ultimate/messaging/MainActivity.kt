@@ -57,11 +57,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import com.ultimate.messaging.about.AboutUpdatesScreen
 import com.ultimate.messaging.lab.DeliveryLabScreen
 import com.ultimate.messaging.messages.MessagesScreen
 import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.privileged.PrivilegedModuleScreen
+import com.ultimate.messaging.specialsms.SpecialSmsScreen
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
 import com.ultimate.messaging.ui.UltimateTheme
@@ -412,7 +415,7 @@ private fun UltimateMessagingShell(
     ) { innerPadding ->
         when (selectedTab) {
             0 -> MessagesScreen(modifier = Modifier.padding(innerPadding))
-            1 -> DeliveryLabScreen(modifier = Modifier.padding(innerPadding))
+            1 -> LabHubScreen(modifier = Modifier.padding(innerPadding))
             2 -> CallLabScreen(modifier = Modifier.padding(innerPadding))
             3 -> PrivilegedModuleScreen(modifier = Modifier.padding(innerPadding))
             else -> AboutUpdatesScreen(
@@ -422,6 +425,30 @@ private fun UltimateMessagingShell(
                 repoSlug = BuildConfig.GITHUB_REPO,
                 versionName = BuildConfig.VERSION_NAME
             )
+        }
+    }
+}
+
+@Composable
+private fun LabHubScreen(modifier: Modifier = Modifier) {
+    var subTab by remember { mutableIntStateOf(0) }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = subTab) {
+            Tab(
+                selected = subTab == 0,
+                onClick = { subTab = 0 },
+                text = { Text("Delivery Lab") }
+            )
+            Tab(
+                selected = subTab == 1,
+                onClick = { subTab = 1 },
+                text = { Text("Special SMS") }
+            )
+        }
+        when (subTab) {
+            0 -> DeliveryLabScreen(modifier = Modifier.weight(1f))
+            else -> SpecialSmsScreen(modifier = Modifier.weight(1f))
         }
     }
 }
