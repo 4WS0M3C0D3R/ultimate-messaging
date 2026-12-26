@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -70,6 +71,91 @@ import kotlinx.coroutines.delay
 
 private enum class ExportFormat { TSV, JSON }
 private enum class LabFilter { ALL, DECODED, PENDING }
+
+private data class SmscDecodeResult(
+    val rawHex: String,
+    val lengthByteHex: String,
+    val lengthBytes: Int,
+    val toaHex: String,
+    val tonDescription: String,
+    val npiDescription: String,
+    val bcdPairs: List<Pair<String, String>>,
+    val decodedAddress: String,
+    val isTruncated: Boolean,
+    val warning: String? = null
+)
+
+private fun decodeSmscHex(rawInput: String): SmscDecodeResult? {
+    val hex = rawInput.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+    if (hex.length < 4 || hex.length % 2 != 0) return null
+
+    val lengthByteHex = hex.substring(0, 2)
+    val lengthBytes = lengthByteHex.toInt(16)
+    val toaHex = hex.substring(2, 4)
+    val toa = toaHex.toInt(16)
+
+    val ton = (toa shr 4) and 0x07
+    val npi = toa and 0x0F
+
+    val tonDesc = when (ton) {
+        0 -> "Unknown"
+        1 -> "International (+)"
+        2 -> "National"
+        3 -> "Network specific"
+        4 -> "Subscriber"
+        5 -> "Alphanumeric"
+        6 -> "Abbreviated"
+        else -> "Reserved ($ton)"
+    }
+    val npiDesc = when (npi) {
+        0 -> "Unknown"
+        1 -> "ISDN / Telephone"
+        3 -> "Data"
+        4 -> "Telex"
+        8 -> "National"
+        9 -> "Private"
+        else -> "Other ($npi)"
+    }
+
+    val expectedTotalHexLen = 2 + (lengthBytes * 2)
+    val isTruncated = hex.length < expectedTotalHexLen
+    val payloadHex = hex.substring(4, minOf(hex.length, expectedTotalHexLen))
+
+    val bcdPairs = mutableListOf<Pair<String, String>>()
+    val digits = StringBuilder()
+    if (ton == 1) digits.append("+")
+
+    var i = 0
+    while (i + 1 < payloadHex.length) {
+        val byteHex = payloadHex.substring(i, i + 2)
+        val swapped = "${byteHex[1]}${byteHex[0]}"
+        bcdPairs.add(byteHex to swapped)
+        for (ch in swapped) {
+            if (ch == 'F') continue
+            if (ch in '0'..'9') digits.append(ch)
+        }
+        i += 2
+    }
+
+    val warning = when {
+        lengthBytes == 0 -> "Length byte is 0x00 (no SMSC address present)."
+        isTruncated -> "Truncated: expected $lengthBytes byte(s) after length, got ${(hex.length - 2) / 2}."
+        else -> null
+    }
+
+    return SmscDecodeResult(
+        rawHex = hex,
+        lengthByteHex = lengthByteHex,
+        lengthBytes = lengthBytes,
+        toaHex = toaHex,
+        tonDescription = tonDesc,
+        npiDescription = npiDesc,
+        bcdPairs = bcdPairs,
+        decodedAddress = digits.toString(),
+        isTruncated = isTruncated,
+        warning = warning
+    )
+}
 
 private data class SmsTelemetry(
     val charCount: Int,
@@ -353,6 +439,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     var showHexInjector by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf("") }
     var hexDest by remember { mutableStateOf("+91") }
+    var activeSmscDecode by remember { mutableStateOf<SmscDecodeResult?>(null) }
 
     LaunchedEffect(protocol, filter) {
         selected.clear()
@@ -394,6 +481,44 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         )
     }
 
+    activeSmscDecode?.let { decoded ->
+        AlertDialog(
+            onDismissRequest = { activeSmscDecode = null },
+            title = { Text("SMSC PDU Breakdown", color = Color(0xFF00E5FF)) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Raw: ${decoded.rawHex}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    Text("Length (${decoded.lengthByteHex}): ${decoded.lengthBytes} byte(s)")
+                    Text("ToA (${decoded.toaHex}): ${decoded.tonDescription}, ${decoded.npiDescription}")
+                    if (decoded.bcdPairs.isNotEmpty()) {
+                        Text(
+                            text = "BCD swap: " + decoded.bcdPairs.joinToString("  ") { "${it.first}->${it.second}" },
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text("Decoded: ${decoded.decodedAddress}", fontWeight = FontWeight.Bold)
+                    decoded.warning?.let {
+                        Text(it, color = Color(0xFFFFB300), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { copyWithToast(context, "SMSC", decoded.decodedAddress) }) {
+                        Text("Copy")
+                    }
+                    Button(onClick = { activeSmscDecode = null }) {
+                        Text("Close")
+                    }
+                }
+            }
+        )
+    }
+    
     if (showHexInjector) {
         AlertDialog(
             onDismissRequest = { showHexInjector = false },
@@ -924,17 +1049,44 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                         Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
                                                     }
                                                 }
+                                                val isSmscField = row.field.contains("SMSC", ignoreCase = true)
                                                 Text(
                                                     row.pduSlice,
-                                                    color = tint,
+                                                    color = if (isSmscField) Color(0xFF00E5FF) else tint,
                                                     fontFamily = FontFamily.Monospace,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    modifier = Modifier.weight(0.24f).clickable { triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice) }
+                                                    modifier = Modifier
+                                                        .weight(0.24f)
+                                                        .clickable {
+                                                            if (isSmscField) {
+                                                                val parsed = decodeSmscHex(row.pduSlice)
+                                                                    ?: decodeSmscHex(row.decodedValue)
+                                                                if (parsed != null) {
+                                                                    activeSmscDecode = parsed
+                                                                    return@clickable
+                                                                }
+                                                            }
+                                                            triggerCopy("$rowKey:p", "${row.field} PDU", row.pduSlice)
+                                                        }
                                                 )
+                                                val isSmscFieldVal = row.field.contains("SMSC", ignoreCase = true)
                                                 Text(
                                                     row.decodedValue,
+                                                    color = if (isSmscFieldVal) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    modifier = Modifier.weight(0.36f).clickable { triggerCopy("$rowKey:v", row.field, row.decodedValue) }
+                                                    modifier = Modifier
+                                                        .weight(0.36f)
+                                                        .clickable {
+                                                            if (isSmscFieldVal) {
+                                                                val parsed = decodeSmscHex(row.pduSlice)
+                                                                    ?: decodeSmscHex(row.decodedValue)
+                                                                if (parsed != null) {
+                                                                    activeSmscDecode = parsed
+                                                                    return@clickable
+                                                                }
+                                                            }
+                                                            triggerCopy("$rowKey:v", row.field, row.decodedValue)
+                                                        }
                                                 )
                                                 CopyStatusIcon(
                                                     copied = copiedKeys["$rowKey:all"] == true,
