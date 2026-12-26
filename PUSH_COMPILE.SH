@@ -49,23 +49,11 @@ DO_RELEASE=false
 DO_MANUAL_CI=false
 
 case "$ACTION" in
-  1)
-    DO_COMMIT=true; DO_PUSH=true
-    ;;
-  2)
-    DO_COMMIT=true; DO_PUSH=true; DO_RELEASE=true
-    ;;
-  3)
-    DO_MANUAL_CI=true
-    ;;
-  4)
-    echo "Aborted."
-    exit 0
-    ;;
-  *)
-    echo "Invalid choice. Exiting."
-    exit 1
-    ;;
+  1) DO_COMMIT=true; DO_PUSH=true ;;
+  2) DO_COMMIT=true; DO_PUSH=true; DO_RELEASE=true ;;
+  3) DO_MANUAL_CI=true ;;
+  4) echo "Aborted."; exit 0 ;;
+  *) echo "Invalid choice. Exiting."; exit 1 ;;
 esac
 
 if [ "$DO_RELEASE" = true ]; then

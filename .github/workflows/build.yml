@@ -27,6 +27,11 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Build Debug APK
+        env:
+          CI_KEYSTORE_PATH: ${{ secrets.CI_KEYSTORE_PATH }}
+          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          CI_KEY_ALIAS: ${{ secrets.CI_KEY_ALIAS }}
+          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
