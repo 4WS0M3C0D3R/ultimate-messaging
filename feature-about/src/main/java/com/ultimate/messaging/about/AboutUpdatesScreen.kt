@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,12 +17,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +57,8 @@ fun AboutUpdatesScreen(
     var updateState by remember { mutableStateOf(UpdateState.IDLE) }
     var updateMessage by remember { mutableStateOf("Tap to check GitHub Releases") }
     var apkUrl by remember { mutableStateOf<String?>(null) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
 
     var lockMode by remember { mutableStateOf(SecurityManager.getLockMode(context)) }
     var pinInput by remember { mutableStateOf("") }
@@ -99,7 +104,7 @@ fun AboutUpdatesScreen(
                 contentColor = if (updateState == UpdateState.CHECKING) Color.Black else Color.White
             ),
             onClick = {
-                if (updateState == UpdateState.CHECKING) return@Button
+                if (updateState == UpdateState.CHECKING || isDownloading) return@Button
                 updateState = UpdateState.CHECKING
                 updateMessage = "Checking $repoSlug..."
                 scope.launch {
@@ -129,10 +134,39 @@ fun AboutUpdatesScreen(
         Text(updateMessage, style = MaterialTheme.typography.bodySmall)
 
         if (updateState == UpdateState.UPDATE_AVAILABLE && !apkUrl.isNullOrBlank()) {
-            Button(onClick = {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
-            }) {
-                Text("Download APK")
+            Button(
+                enabled = !isDownloading,
+                onClick = {
+                    val targetUrl = apkUrl ?: return@Button
+                    isDownloading = true
+                    downloadProgress = 0
+                    updateMessage = "Downloading APK in-app..."
+                    scope.launch {
+                        val result = InAppUpdateInstaller.downloadAndInstallReleaseApk(
+                            context = context,
+                            assetDownloadUrl = targetUrl,
+                            onProgress = { pct ->
+                                downloadProgress = pct
+                                updateMessage = "Downloading APK: $pct%"
+                            }
+                        )
+                        isDownloading = false
+                        result.onSuccess { apkFile ->
+                            updateMessage = "Downloaded ${apkFile.name} — launching installer"
+                        }.onFailure { err ->
+                            updateMessage = "In-app install failed: ${err.message ?: "error"}"
+                        }
+                    }
+                }
+            ) {
+                Text(if (isDownloading) "Installing ($downloadProgress%)..." else "Download & Install APK")
+            }
+
+            if (isDownloading) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
