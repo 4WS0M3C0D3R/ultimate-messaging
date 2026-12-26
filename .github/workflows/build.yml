@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,17 +51,39 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Stage APKs for artifacts & release
+        id: stage_apk
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist"
+          mapfile -t APKS < <(find app/build/outputs/apk -type f -name '*.apk' | sort)
+          if [ "${#APKS[@]}" -eq 0 ]; then
+            echo "No APKs found under app/build/outputs/apk" >&2
+            exit 1
+          fi
+          for apk in "${APKS[@]}"; do
+            cp "$apk" "$RUNNER_TEMP/dist/"
+          done
+          ls -lh "$RUNNER_TEMP/dist/"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultimate-messaging-debug-apk-${{ github.run_number }}
+          path: ${{ runner.temp }}/dist/*.apk
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Publish release APK on tag push
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          APK=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
-          test -n "$APK"
           TAG="${GITHUB_REF#refs/tags/}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
-          else
-            gh release create "$TAG" "$APK" --title "$TAG" --generate-notes
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
           fi
+          for apk in "$RUNNER_TEMP"/dist/*.apk; do
+            gh release upload "$TAG" "$apk" --clobber
+          done
