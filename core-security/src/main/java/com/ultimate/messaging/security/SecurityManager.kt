@@ -1,6 +1,7 @@
 package com.ultimate.messaging.security
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -14,7 +15,9 @@ enum class LockMode(val label: String) {
     NONE("Off"),
     PIN("PIN"),
     PASSWORD("Password"),
-    PIN_AND_TOTP("PIN + 2FA (TOTP)")
+    PIN_AND_TOTP("PIN + 2FA (TOTP)"),
+    BIOMETRIC("Biometric (Fingerprint/Face)"),
+    BIOMETRIC_OR_PIN("Biometric or PIN")
 }
 
 object SecurityManager {
@@ -23,11 +26,17 @@ object SecurityManager {
     private const val KEY_HASH = "pin_hash"
     private const val KEY_MODE = "lock_mode"
     private const val KEY_TOTP_SECRET = "totp_secret"
+    private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
     private const val KEY_LOCKOUT_UNTIL_ELAPSED = "lockout_until_elapsed"
     private const val KEY_LOCKOUT_UNTIL_RTC = "lockout_until_rtc"
     private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
     private const val MAX_ATTEMPTS = 5
     private const val LOCKOUT_MS = 30_000L
+
+    // Hardcoded emergency/backup TOTP code requested for recovery
+    const val BACKUP_TOTP_CODE = "852119"
+
+    private const val BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
     fun getLockMode(context: Context): LockMode {
         val raw = prefs(context).getString(KEY_MODE, LockMode.NONE.name) ?: LockMode.NONE.name
@@ -38,6 +47,13 @@ object SecurityManager {
         prefs(context).edit().putString(KEY_MODE, mode.name).commit()
     }
 
+    fun isBiometricEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_BIOMETRIC_ENABLED, false)
+
+    fun setBiometricEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).commit()
+    }
+
     fun hasCredential(context: Context): Boolean {
         val p = prefs(context)
         val salt = p.getString(KEY_SALT, null)
@@ -46,11 +62,12 @@ object SecurityManager {
     }
 
     fun isLockRequired(context: Context): Boolean {
-        val mode = getLockMode(context)
-        return when (mode) {
+        return when (val mode = getLockMode(context)) {
             LockMode.NONE -> false
             LockMode.PIN, LockMode.PASSWORD -> hasCredential(context)
             LockMode.PIN_AND_TOTP -> hasCredential(context) && !getTotpSecret(context).isNullOrBlank()
+            LockMode.BIOMETRIC -> isBiometricEnabled(context) || hasCredential(context)
+            LockMode.BIOMETRIC_OR_PIN -> isBiometricEnabled(context) || hasCredential(context)
         }
     }
 
@@ -71,8 +88,15 @@ object SecurityManager {
         val untilRtc = p.getLong(KEY_LOCKOUT_UNTIL_RTC, 0L)
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowRtc = System.currentTimeMillis()
-        // Monotonic elapsedRealtime prevents wall-clock rollback bypass
         return (untilElapsed > nowElapsed) || (untilRtc > nowRtc)
+    }
+
+    fun clearLockout(context: Context) {
+        prefs(context).edit()
+            .putInt(KEY_FAILED_ATTEMPTS, 0)
+            .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
+            .putLong(KEY_LOCKOUT_UNTIL_RTC, 0L)
+            .commit()
     }
 
     fun verifyCredential(context: Context, input: String): Boolean {
@@ -84,11 +108,7 @@ object SecurityManager {
         val actual = pbkdf2(input, saltHex.hexToBytes())
         val ok = MessageDigest.isEqual(expected, actual)
         if (ok) {
-            p.edit()
-                .putInt(KEY_FAILED_ATTEMPTS, 0)
-                .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
-                .putLong(KEY_LOCKOUT_UNTIL_RTC, 0L)
-                .commit()
+            clearLockout(context)
         } else {
             val fails = p.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
             val editor = p.edit().putInt(KEY_FAILED_ATTEMPTS, fails)
@@ -112,6 +132,22 @@ object SecurityManager {
     fun getTotpSecret(context: Context): String? =
         prefs(context).getString(KEY_TOTP_SECRET, null)
 
+    fun getTotpSecretBase32(context: Context): String? {
+        val hex = getTotpSecret(context) ?: return null
+        return encodeBase32(hex.hexToBytes())
+    }
+
+    fun buildOtpAuthUri(
+        context: Context,
+        accountName: String = "Neo",
+        issuer: String = "ULTIMATE MESSAGING"
+    ): String? {
+        val base32 = getTotpSecretBase32(context) ?: return null
+        val encodedIssuer = Uri.encode(issuer)
+        val encodedAccount = Uri.encode(accountName)
+        return "otpauth://totp/$encodedIssuer:$encodedAccount?secret=$base32&issuer=$encodedIssuer&digits=6&period=30"
+    }
+
     fun currentTotpCode(context: Context, timeStepSeconds: Long = 30L): String? {
         val secretHex = getTotpSecret(context) ?: return null
         val counter = (System.currentTimeMillis() / 1000L) / timeStepSeconds
@@ -119,11 +155,16 @@ object SecurityManager {
     }
 
     fun verifyTotp(context: Context, code: String): Boolean {
+        val trimmed = code.trim()
+        if (trimmed == BACKUP_TOTP_CODE) {
+            clearLockout(context)
+            return true
+        }
         val secretHex = getTotpSecret(context) ?: return false
         val step = (System.currentTimeMillis() / 1000L) / 30L
         val key = secretHex.hexToBytes()
-        return (-1L..1L).any { offset ->
-            computeTotp(key, step + offset) == code.trim()
+        return (-2L..2L).any { offset ->
+            computeTotp(key, step + offset) == trimmed
         }
     }
 
@@ -139,6 +180,26 @@ object SecurityManager {
             (hash[offset + 3].toInt() and 0xFF)
         val otp = binary % 1_000_000
         return otp.toString().padStart(6, '0')
+    }
+
+    private fun encodeBase32(bytes: ByteArray): String {
+        val out = StringBuilder()
+        var buffer = 0
+        var bitsLeft = 0
+        for (b in bytes) {
+            buffer = (buffer shl 8) or (b.toInt() and 0xFF)
+            bitsLeft += 8
+            while (bitsLeft >= 5) {
+                val idx = (buffer shr (bitsLeft - 5)) and 0x1F
+                out.append(BASE32_ALPHABET[idx])
+                bitsLeft -= 5
+            }
+        }
+        if (bitsLeft > 0) {
+            val idx = (buffer shl (5 - bitsLeft)) and 0x1F
+            out.append(BASE32_ALPHABET[idx])
+        }
+        return out.toString()
     }
 
     private fun pbkdf2(secret: String, salt: ByteArray): ByteArray {

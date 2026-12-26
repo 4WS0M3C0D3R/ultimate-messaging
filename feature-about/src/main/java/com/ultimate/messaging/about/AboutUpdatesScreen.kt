@@ -34,8 +34,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,23 +70,28 @@ fun AboutUpdatesScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
     var updateState by remember { mutableStateOf(UpdateState.IDLE) }
     var updateMessage by remember { mutableStateOf("Tap to check GitHub Releases") }
     var releases by remember { mutableStateOf<List<ReleaseAssetOption>>(emptyList()) }
     var selectedRelease by remember { mutableStateOf<ReleaseAssetOption?>(null) }
     var dropdownExpanded by remember { mutableStateOf(false) }
-    var cachedDowngradeApk by remember { mutableStateOf<File?>(null) }
     var showDowngradeDialog by remember { mutableStateOf(false) }
-    var isDownloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableIntStateOf(0) }
+
+    val downloadStatus by ApkDownloadService.status.collectAsState()
+    val isDownloading = downloadStatus.phase == DownloadPhase.DOWNLOADING
+    val isInstalling = downloadStatus.phase == DownloadPhase.INSTALLING
+    val isTransferring = isDownloading || isInstalling
 
     var autoCheck15m by remember { mutableStateOf(AutoUpdatePrefs.isEnabled(context)) }
     var lastCheckMs by remember { mutableLongStateOf(AutoUpdatePrefs.getLastCheckMs(context)) }
     var lastCachedTag by remember { mutableStateOf(AutoUpdatePrefs.getLastLatestTag(context)) }
 
     var lockMode by remember { mutableStateOf(SecurityManager.getLockMode(context)) }
+    var biometricEnabled by remember { mutableStateOf(SecurityManager.isBiometricEnabled(context)) }
     var pinInput by remember { mutableStateOf("") }
     var totpCode by remember { mutableStateOf(SecurityManager.currentTotpCode(context).orEmpty()) }
+    var otpAuthUri by remember { mutableStateOf(SecurityManager.buildOtpAuthUri(context).orEmpty()) }
 
     val currentClean = versionName.removePrefix("v").trim()
     val selectedRelation = selectedRelease?.let { rel ->
@@ -139,30 +144,15 @@ fun AboutUpdatesScreen(
             confirmButton = {
                 Button(onClick = {
                     showDowngradeDialog = false
-                    isDownloading = true
-                    downloadProgress = 0
                     updateMessage = "Downloading ${target.tagName} for downgrade..."
-                    scope.launch {
-                        val res = InAppUpdateInstaller.downloadAndInstallReleaseApk(
-                            context = context,
-                            assetDownloadUrl = target.apkDownloadUrl,
-                            releaseTag = target.tagName,
-                            assetName = target.apkAssetName,
-                            launchInstaller = false,
-                            onProgress = { pct ->
-                                downloadProgress = pct
-                                updateMessage = "Downloading ${target.tagName}: $pct%"
-                            }
-                        )
-                        isDownloading = false
-                        res.onSuccess { file ->
-                            cachedDowngradeApk = file
-                            updateMessage = "Cached ${file.name} — uninstalling current build..."
-                            InAppUpdateInstaller.uninstallApp(context)
-                        }.onFailure { err ->
-                            updateMessage = "Download failed: ${err.message ?: "error"}"
-                        }
-                    }
+                    ApkDownloadService.startDownload(
+                        context = context,
+                        assetDownloadUrl = target.apkDownloadUrl,
+                        releaseTag = target.tagName,
+                        assetName = target.apkAssetName,
+                        launchInstaller = false,
+                        forDowngrade = true
+                    )
                 }) {
                     Text("Download & Uninstall")
                 }
@@ -197,7 +187,7 @@ fun AboutUpdatesScreen(
                 contentColor = if (updateState == UpdateState.CHECKING) Color.Black else Color.White
             ),
             onClick = {
-                if (updateState == UpdateState.CHECKING || isDownloading) return@Button
+                if (updateState == UpdateState.CHECKING || isTransferring) return@Button
                 updateState = UpdateState.CHECKING
                 updateMessage = "Checking $repoSlug..."
                 scope.launch {
@@ -215,7 +205,6 @@ fun AboutUpdatesScreen(
                             it.tagName.removePrefix("v").trim() != currentClean
                         } ?: fetched.firstOrNull()
                         selectedRelease = defaultPick
-                        cachedDowngradeApk = null
 
                         if (fetched.isNotEmpty()) {
                             val hasNewer = fetched.any {
@@ -236,7 +225,14 @@ fun AboutUpdatesScreen(
         ) {
             Text(buttonLabel)
         }
-        Text(updateMessage, style = MaterialTheme.typography.bodySmall)
+
+        val statusLine = when (downloadStatus.phase) {
+            DownloadPhase.DOWNLOADING -> "Downloading APK: ${downloadStatus.progress}%"
+            DownloadPhase.INSTALLING, DownloadPhase.READY_FOR_INSTALL, DownloadPhase.FAILED ->
+                downloadStatus.message.ifBlank { updateMessage }
+            DownloadPhase.IDLE -> updateMessage
+        }
+        Text(statusLine, style = MaterialTheme.typography.bodySmall)
 
         Row(
             modifier = Modifier
@@ -267,7 +263,7 @@ fun AboutUpdatesScreen(
             val active = selectedRelease!!
             ExposedDropdownMenuBox(
                 expanded = dropdownExpanded,
-                onExpandedChange = { if (!isDownloading) dropdownExpanded = it }
+                onExpandedChange = { if (!isTransferring) dropdownExpanded = it }
             ) {
                 OutlinedTextField(
                     value = "${active.tagName} (${selectedRelation ?: "Release"})",
@@ -294,7 +290,6 @@ fun AboutUpdatesScreen(
                             text = { Text("${rel.tagName} • $tagKind • ${rel.apkAssetName}") },
                             onClick = {
                                 selectedRelease = rel
-                                cachedDowngradeApk = null
                                 dropdownExpanded = false
                             }
                         )
@@ -302,58 +297,50 @@ fun AboutUpdatesScreen(
                 }
             }
 
-            val actionLabel = when {
-                isDownloading -> "Downloading ($downloadProgress%)..."
-                selectedRelation == "Downgrade" -> "Downgrade to ${active.tagName}"
-                selectedRelation == "Current" -> "Reinstall ${active.tagName}"
-                else -> "Download & Install ${active.tagName}"
+            val actionLabel = when (downloadStatus.phase) {
+                DownloadPhase.DOWNLOADING -> "Downloading (${downloadStatus.progress}%)..."
+                DownloadPhase.INSTALLING -> "Installing..."
+                DownloadPhase.READY_FOR_INSTALL -> "Install ${downloadStatus.tag.ifBlank { active.tagName }} APK"
+                DownloadPhase.IDLE, DownloadPhase.FAILED -> when (selectedRelation) {
+                    "Downgrade" -> "Downgrade to ${active.tagName}"
+                    "Current" -> "Reinstall ${active.tagName}"
+                    else -> "Download & Install ${active.tagName}"
+                }
             }
 
             Button(
-                enabled = !isDownloading,
+                enabled = !isTransferring,
                 onClick = {
+                    if (downloadStatus.phase == DownloadPhase.READY_FOR_INSTALL && downloadStatus.filePath != null) {
+                        val apk = File(downloadStatus.filePath!!)
+                        if (apk.exists()) {
+                            InAppUpdateInstaller.installApk(context, apk)
+                            return@Button
+                        }
+                    }
                     if (selectedRelation == "Downgrade") {
                         showDowngradeDialog = true
                         return@Button
                     }
-                    isDownloading = true
-                    downloadProgress = 0
-                    updateMessage = "Downloading ${active.tagName}..."
-                    scope.launch {
-                        val result = InAppUpdateInstaller.downloadAndInstallReleaseApk(
-                            context = context,
-                            assetDownloadUrl = active.apkDownloadUrl,
-                            releaseTag = active.tagName,
-                            assetName = active.apkAssetName,
-                            launchInstaller = true,
-                            onProgress = { pct ->
-                                downloadProgress = pct
-                                updateMessage = "Downloading ${active.tagName}: $pct%"
-                            }
-                        )
-                        isDownloading = false
-                        result.onSuccess { apkFile ->
-                            updateMessage = "Downloaded ${apkFile.name} — launching installer"
-                        }.onFailure { err ->
-                            updateMessage = "In-app install failed: ${err.message ?: "error"}"
-                        }
-                    }
+                    ApkDownloadService.startDownload(
+                        context = context,
+                        assetDownloadUrl = active.apkDownloadUrl,
+                        releaseTag = active.tagName,
+                        assetName = active.apkAssetName,
+                        launchInstaller = true,
+                        forDowngrade = false
+                    )
                 }
             ) {
                 Text(actionLabel)
             }
 
-            cachedDowngradeApk?.let { apk ->
-                if (apk.exists()) {
-                    OutlinedButton(onClick = { InAppUpdateInstaller.installApk(context, apk) }) {
-                        Text("Install Cached ${active.tagName} APK")
-                    }
-                }
-            }
-
             if (isDownloading) {
+                OutlinedButton(onClick = { ApkDownloadService.cancelDownload(context) }) {
+                    Text("Cancel Download")
+                }
                 LinearProgressIndicator(
-                    progress = { downloadProgress / 100f },
+                    progress = { downloadStatus.progress / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -374,7 +361,7 @@ fun AboutUpdatesScreen(
 
         HorizontalDivider()
 
-        Text("Security (PIN / Password / 2FA / RTC Lock)", style = MaterialTheme.typography.titleMedium)
+        Text("Security (PIN / Biometric / 2FA / Backup)", style = MaterialTheme.typography.titleMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LockMode.entries.forEach { mode ->
                 FilterChip(
@@ -387,6 +374,26 @@ fun AboutUpdatesScreen(
                 )
             }
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    biometricEnabled = !biometricEnabled
+                    SecurityManager.setBiometricEnabled(context, biometricEnabled)
+                }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = biometricEnabled,
+                onCheckedChange = { checked ->
+                    biometricEnabled = checked
+                    SecurityManager.setBiometricEnabled(context, checked)
+                }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Enable Fingerprint / Face Unlock")
+        }
         OutlinedTextField(
             value = pinInput,
             onValueChange = { pinInput = it },
@@ -396,7 +403,11 @@ fun AboutUpdatesScreen(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 if (pinInput.isNotBlank()) {
-                    SecurityManager.setCredential(context, pinInput, if (lockMode == LockMode.NONE) LockMode.PIN else lockMode)
+                    SecurityManager.setCredential(
+                        context,
+                        pinInput,
+                        if (lockMode == LockMode.NONE) LockMode.PIN else lockMode
+                    )
                     pinInput = ""
                     Toast.makeText(context, "COPIED / SAVED :)", Toast.LENGTH_SHORT).show()
                 } else {
@@ -408,13 +419,30 @@ fun AboutUpdatesScreen(
             OutlinedButton(onClick = {
                 SecurityManager.generateTotpSecret(context)
                 totpCode = SecurityManager.currentTotpCode(context).orEmpty()
+                otpAuthUri = SecurityManager.buildOtpAuthUri(context).orEmpty()
                 Toast.makeText(context, "2FA Secret Generated :)", Toast.LENGTH_SHORT).show()
             }) {
                 Text("Generate 2FA")
+            }
+            if (otpAuthUri.isNotBlank()) {
+                OutlinedButton(onClick = {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(otpAuthUri)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        Toast.makeText(context, "Copy Base32 key into Authy/Authenticator", Toast.LENGTH_LONG).show()
+                    }
+                }) {
+                    Text("Open in Authenticator")
+                }
             }
         }
         if (totpCode.isNotBlank()) {
             Text("Current 2FA Code: $totpCode", style = MaterialTheme.typography.bodySmall)
         }
+        SecurityManager.getTotpSecretBase32(context)?.let { base32 ->
+            Text("Authenticator Key (Base32): $base32", style = MaterialTheme.typography.bodySmall)
+        }
+        Text("Backup TOTP (Hardcoded): ${SecurityManager.BACKUP_TOTP_CODE}", style = MaterialTheme.typography.bodySmall)
     }
 }

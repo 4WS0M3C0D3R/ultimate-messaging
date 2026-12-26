@@ -1,0 +1,266 @@
+package com.ultimate.messaging.about
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+enum class DownloadPhase {
+    IDLE,
+    DOWNLOADING,
+    INSTALLING,
+    READY_FOR_INSTALL,
+    FAILED
+}
+
+data class DownloadStatus(
+    val phase: DownloadPhase = DownloadPhase.IDLE,
+    val progress: Int = 0,
+    val tag: String = "",
+    val filePath: String? = null,
+    val message: String = "",
+    val forDowngrade: Boolean = false
+)
+
+class ApkDownloadService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var currentJob: Job? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_CANCEL -> {
+                currentJob?.cancel()
+                _status.value = DownloadStatus(
+                    phase = DownloadPhase.IDLE,
+                    message = "Download cancelled"
+                )
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+                val tag = intent.getStringExtra(EXTRA_TAG).orEmpty().ifBlank { "release" }
+                val assetName = intent.getStringExtra(EXTRA_ASSET_NAME).orEmpty().ifBlank { "update.apk" }
+                val launchInstaller = intent.getBooleanExtra(EXTRA_LAUNCH_INSTALLER, true)
+                val forDowngrade = intent.getBooleanExtra(EXTRA_FOR_DOWNGRADE, false)
+
+                ensureChannel()
+                val initialNotification = buildNotification(
+                    title = "Downloading $tag",
+                    text = "Starting APK download...",
+                    progress = 0,
+                    indeterminate = true
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        initialNotification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, initialNotification)
+                }
+
+                _status.value = DownloadStatus(
+                    phase = DownloadPhase.DOWNLOADING,
+                    progress = 0,
+                    tag = tag,
+                    message = "Downloading $tag: 0%",
+                    forDowngrade = forDowngrade
+                )
+
+                currentJob?.cancel()
+                currentJob = serviceScope.launch {
+                    val result = InAppUpdateInstaller.downloadAndInstallReleaseApk(
+                        context = applicationContext,
+                        assetDownloadUrl = url,
+                        releaseTag = tag,
+                        assetName = assetName,
+                        launchInstaller = false,
+                        onProgress = { pct ->
+                            _status.value = DownloadStatus(
+                                phase = DownloadPhase.DOWNLOADING,
+                                progress = pct,
+                                tag = tag,
+                                message = "Downloading $tag: $pct%",
+                                forDowngrade = forDowngrade
+                            )
+                            updateNotification(
+                                title = "Downloading $tag",
+                                text = "Downloading APK: $pct%",
+                                progress = pct,
+                                indeterminate = false
+                            )
+                        }
+                    )
+
+                    result.onSuccess { apkFile ->
+                        if (forDowngrade) {
+                            _status.value = DownloadStatus(
+                                phase = DownloadPhase.READY_FOR_INSTALL,
+                                progress = 100,
+                                tag = tag,
+                                filePath = apkFile.absolutePath,
+                                message = "Cached ${apkFile.name} — uninstalling current build...",
+                                forDowngrade = true
+                            )
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            InAppUpdateInstaller.uninstallApp(applicationContext)
+                        } else if (launchInstaller) {
+                            _status.value = DownloadStatus(
+                                phase = DownloadPhase.INSTALLING,
+                                progress = 100,
+                                tag = tag,
+                                filePath = apkFile.absolutePath,
+                                message = "Downloaded ${apkFile.name} — launching installer",
+                                forDowngrade = false
+                            )
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            runCatching { InAppUpdateInstaller.installApk(applicationContext, apkFile) }
+                                .onFailure {
+                                    _status.value = DownloadStatus(
+                                        phase = DownloadPhase.READY_FOR_INSTALL,
+                                        progress = 100,
+                                        tag = tag,
+                                        filePath = apkFile.absolutePath,
+                                        message = "Downloaded ${apkFile.name} — tap to install",
+                                        forDowngrade = false
+                                    )
+                                }
+                        } else {
+                            _status.value = DownloadStatus(
+                                phase = DownloadPhase.READY_FOR_INSTALL,
+                                progress = 100,
+                                tag = tag,
+                                filePath = apkFile.absolutePath,
+                                message = "Downloaded ${apkFile.name}",
+                                forDowngrade = false
+                            )
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                        }
+                    }.onFailure { err ->
+                        _status.value = DownloadStatus(
+                            phase = DownloadPhase.FAILED,
+                            progress = 0,
+                            tag = tag,
+                            message = "Download failed: ${err.message ?: "error"}",
+                            forDowngrade = forDowngrade
+                        )
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                    }
+                    stopSelf()
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        currentJob?.cancel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "APK Downloads",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            mgr.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(
+        title: String,
+        text: String,
+        progress: Int,
+        indeterminate: Boolean
+    ): Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setOnlyAlertOnce(true)
+        .setOngoing(true)
+        .setProgress(100, progress, indeterminate)
+        .build()
+
+    private fun updateNotification(
+        title: String,
+        text: String,
+        progress: Int,
+        indeterminate: Boolean
+    ) {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        mgr.notify(NOTIFICATION_ID, buildNotification(title, text, progress, indeterminate))
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "apk_download_channel"
+        private const val NOTIFICATION_ID = 4109
+
+        private const val ACTION_START = "com.ultimate.messaging.about.action.START_DOWNLOAD"
+        private const val ACTION_CANCEL = "com.ultimate.messaging.about.action.CANCEL_DOWNLOAD"
+
+        private const val EXTRA_URL = "extra_url"
+        private const val EXTRA_TAG = "extra_tag"
+        private const val EXTRA_ASSET_NAME = "extra_asset_name"
+        private const val EXTRA_LAUNCH_INSTALLER = "extra_launch_installer"
+        private const val EXTRA_FOR_DOWNGRADE = "extra_for_downgrade"
+
+        private val _status = MutableStateFlow(DownloadStatus())
+        val status: StateFlow<DownloadStatus> = _status.asStateFlow()
+
+        fun startDownload(
+            context: Context,
+            assetDownloadUrl: String,
+            releaseTag: String,
+            assetName: String,
+            launchInstaller: Boolean = true,
+            forDowngrade: Boolean = false
+        ) {
+            val intent = Intent(context, ApkDownloadService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_URL, assetDownloadUrl)
+                putExtra(EXTRA_TAG, releaseTag)
+                putExtra(EXTRA_ASSET_NAME, assetName)
+                putExtra(EXTRA_LAUNCH_INSTALLER, launchInstaller)
+                putExtra(EXTRA_FOR_DOWNGRADE, forDowngrade)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun cancelDownload(context: Context) {
+            val intent = Intent(context, ApkDownloadService::class.java).apply {
+                action = ACTION_CANCEL
+            }
+            context.startService(intent)
+        }
+    }
+}

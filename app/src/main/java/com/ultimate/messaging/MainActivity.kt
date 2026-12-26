@@ -1,8 +1,10 @@
 package com.ultimate.messaging
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Security
@@ -19,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -36,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -48,7 +53,7 @@ import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
 import com.ultimate.messaging.ui.UltimateTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -80,8 +85,12 @@ class MainActivity : ComponentActivity() {
             UltimateTheme(palette = palette) {
                 if (lockRequired && !isUnlocked) {
                     LockGateScreen(
+                        activity = this@MainActivity,
                         mode = SecurityManager.getLockMode(context),
-                        onUnlocked = { isUnlocked = true }
+                        onUnlocked = {
+                            SecurityManager.clearLockout(context)
+                            isUnlocked = true
+                        }
                     )
                 } else {
                     UltimateMessagingShell(
@@ -94,8 +103,51 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun showBiometricPrompt(
+    activity: AppCompatActivity,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.BIOMETRIC_WEAK
+    val canAuth = BiometricManager.from(activity).canAuthenticate(authenticators)
+    if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+        onError("Biometrics unavailable on this device (code $canAuth).")
+        return
+    }
+
+    val executor = ContextCompat.getMainExecutor(activity)
+    val prompt = BiometricPrompt(
+        activity,
+        executor,
+        object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                onSuccess()
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                onError(errString.toString())
+            }
+
+            override fun onAuthenticationFailed() {
+                onError("Fingerprint/Face not recognized.")
+            }
+        }
+    )
+
+    val info = BiometricPrompt.PromptInfo.Builder()
+        .setTitle("Unlock ULTIMATE MESSAGING")
+        .setSubtitle("Use fingerprint or face recognition")
+        .setAllowedAuthenticators(authenticators)
+        .setNegativeButtonText("Use PIN / 2FA")
+        .build()
+
+    prompt.authenticate(info)
+}
+
 @Composable
 private fun LockGateScreen(
+    activity: AppCompatActivity,
     mode: LockMode,
     onUnlocked: () -> Unit
 ) {
@@ -105,6 +157,10 @@ private fun LockGateScreen(
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val needsTotp = mode == LockMode.PIN_AND_TOTP
+    val showCredentialField = mode != LockMode.BIOMETRIC || SecurityManager.hasCredential(context)
+    val showBiometricButton = mode == LockMode.BIOMETRIC ||
+        mode == LockMode.BIOMETRIC_OR_PIN ||
+        SecurityManager.isBiometricEnabled(context)
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -116,29 +172,48 @@ private fun LockGateScreen(
             Text("App Locked", style = MaterialTheme.typography.headlineSmall)
             Text("Mode: ${mode.label}", style = MaterialTheme.typography.bodyMedium)
 
-            OutlinedTextField(
-                value = secretInput,
-                onValueChange = {
-                    secretInput = it
-                    errorText = null
-                },
-                label = { Text(if (mode == LockMode.PASSWORD) "Password" else "PIN") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (mode == LockMode.PASSWORD) KeyboardType.Password else KeyboardType.NumberPassword
-                ),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (showBiometricButton) {
+                OutlinedButton(
+                    onClick = {
+                        errorText = null
+                        showBiometricPrompt(
+                            activity = activity,
+                            onSuccess = onUnlocked,
+                            onError = { msg -> errorText = msg }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Fingerprint, contentDescription = null)
+                    Text("Unlock with Fingerprint / Face", modifier = Modifier.padding(start = 8.dp))
+                }
+            }
 
-            if (needsTotp) {
+            if (showCredentialField) {
+                OutlinedTextField(
+                    value = secretInput,
+                    onValueChange = {
+                        secretInput = it
+                        errorText = null
+                    },
+                    label = { Text(if (mode == LockMode.PASSWORD) "Password" else "PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (mode == LockMode.PASSWORD) KeyboardType.Password else KeyboardType.NumberPassword
+                    ),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (needsTotp || totpInput.isNotBlank()) {
                 OutlinedTextField(
                     value = totpInput,
                     onValueChange = {
                         totpInput = it
                         errorText = null
                     },
-                    label = { Text("6-Digit 2FA Code") },
+                    label = { Text("6-Digit 2FA Code (or Backup ${SecurityManager.BACKUP_TOTP_CODE})") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -155,12 +230,28 @@ private fun LockGateScreen(
 
             Button(
                 onClick = {
-                    if (SecurityManager.isLockedOut(context)) {
-                        errorText = "Too many failed attempts. Wait 30s and retry."
+                    val trimmedTotp = totpInput.trim()
+                    if (trimmedTotp == SecurityManager.BACKUP_TOTP_CODE) {
+                        secretInput = ""
+                        totpInput = ""
+                        errorText = null
+                        SecurityManager.clearLockout(context)
+                        onUnlocked()
                         return@Button
                     }
-                    val credOk = SecurityManager.verifyCredential(context, secretInput)
-                    val totpOk = !needsTotp || SecurityManager.verifyTotp(context, totpInput)
+
+                    if (SecurityManager.isLockedOut(context)) {
+                        errorText = "Too many failed attempts. Wait 30s or enter backup code ${SecurityManager.BACKUP_TOTP_CODE}."
+                        return@Button
+                    }
+
+                    val credOk = if (showCredentialField) {
+                        SecurityManager.verifyCredential(context, secretInput)
+                    } else {
+                        false
+                    }
+                    val totpOk = !needsTotp || SecurityManager.verifyTotp(context, trimmedTotp)
+
                     if (credOk && totpOk) {
                         secretInput = ""
                         totpInput = ""
@@ -168,9 +259,9 @@ private fun LockGateScreen(
                         onUnlocked()
                     } else {
                         errorText = if (SecurityManager.isLockedOut(context)) {
-                            "Locked out for 30s."
+                            "Locked out for 30s (backup TOTP: ${SecurityManager.BACKUP_TOTP_CODE})."
                         } else {
-                            "Invalid credential${if (needsTotp) " or 2FA code" else ""}."
+                            "Invalid credential or 2FA code (backup: ${SecurityManager.BACKUP_TOTP_CODE})."
                         }
                     }
                 },
