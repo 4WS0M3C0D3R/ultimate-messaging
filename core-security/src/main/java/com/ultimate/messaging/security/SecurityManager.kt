@@ -47,8 +47,8 @@ object SecurityManager {
 
     fun isLockRequired(context: Context): Boolean {
         val mode = getLockMode(context)
-        if (mode == LockMode.NONE) return false
         return when (mode) {
+            LockMode.NONE -> false
             LockMode.PIN, LockMode.PASSWORD -> hasCredential(context)
             LockMode.PIN_AND_TOTP -> hasCredential(context) && !getTotpSecret(context).isNullOrBlank()
         }
