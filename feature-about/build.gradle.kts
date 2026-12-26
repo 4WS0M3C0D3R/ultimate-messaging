@@ -19,6 +19,7 @@ android {
 dependencies {
     implementation(project(":core-pdu"))
     implementation(project(":core-security"))
+    implementation("androidx.core:core-ktx:1.15.0")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.material3:material3")
 }
