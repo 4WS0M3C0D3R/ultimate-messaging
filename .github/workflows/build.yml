@@ -64,7 +64,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          run: gradle assembleDebug -PreleaseVersionName="${{ env.version_name }}" -PreleaseVersionCode="${{ env.version_code }}" --no-daemon
+        run: gradle assembleDebug -PreleaseVersionName="${{ env.version_name }}" -PreleaseVersionCode="${{ env.version_code }}" --no-daemon
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -77,10 +77,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ steps.version.outputs.tag }}"
-          fi
+          TAG="${{ steps.version.outputs.tag }}"
           TAG_WITH_V="v${TAG#v}"
           APK_SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
           APK_DST="Ultimate_Messaging_${TAG_WITH_V}.apk"
