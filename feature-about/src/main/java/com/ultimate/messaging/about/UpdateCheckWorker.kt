@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.ultimate.messaging.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -25,6 +26,11 @@ class UpdateCheckWorker(
         val repoSlug = inputData.getString(KEY_REPO_SLUG).orEmpty()
         if (repoSlug.isBlank()) return Result.failure()
 
+        val policy = AutoUpdatePrefs.getNetworkPolicy(applicationContext)
+        if (!UpdateNotifier.isNetworkAllowed(applicationContext, policy)) {
+            return Result.retry()
+        }
+
         return runCatching {
             val fetched = withContext(Dispatchers.IO) {
                 GitHubReleaseUpdater.fetchAllReleases(repoSlug)
@@ -35,6 +41,19 @@ class UpdateCheckWorker(
                 latestTag = fetched.firstOrNull()?.tagName,
                 count = fetched.size
             )
+
+            val currentTag = "v${BuildConfig.VERSION_NAME.removePrefix("v").trim()}"
+            val newer = fetched.firstOrNull {
+                GitHubReleaseUpdater.compareSemverDesc(it.tagName, currentTag) < 0
+            }
+            if (newer != null) {
+                UpdateNotifier.notifyNewUpdate(
+                    context = applicationContext,
+                    release = newer,
+                    showPopup = true,
+                    autoDownloadIfAllowed = true
+                )
+            }
             Result.success()
         }.getOrElse {
             Result.retry()
@@ -52,8 +71,13 @@ class UpdateCheckWorker(
                 return
             }
 
+            val networkType = when (AutoUpdatePrefs.getNetworkPolicy(context)) {
+                UpdateNetworkPolicy.WIFI -> NetworkType.UNMETERED
+                UpdateNetworkPolicy.DATA, UpdateNetworkPolicy.ANY -> NetworkType.CONNECTED
+            }
+
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiredNetworkType(networkType)
                 .build()
 
             val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(15, TimeUnit.MINUTES)

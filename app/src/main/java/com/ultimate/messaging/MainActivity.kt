@@ -1,8 +1,21 @@
 package com.ultimate.messaging
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import com.ultimate.messaging.about.ApkDownloadService
+import com.ultimate.messaging.about.UpdateNotifier
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
@@ -55,13 +68,38 @@ import com.ultimate.messaging.ui.UltimateTheme
 import com.ultimate.messaging.pdu.DeliveryLabPersistence
 
 class MainActivity : AppCompatActivity() {
+    internal val tabRequestState = mutableStateOf(false)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_ABOUT_TAB, false)) {
+            tabRequestState.value = true
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DeliveryLabPersistence.init(applicationContext)
+        UpdateNotifier.ensureChannel(applicationContext)
+        UpdateNotifier.syncPendingFromPrefs(applicationContext)
         setContent {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current
 
+            val notifPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { /* optional: handle denial */ }
+
+            LaunchedEffect(Unit) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
             var palette by remember { mutableStateOf(ThemePalette.CYBER_AMOLED) }
             var lockRequired by remember { mutableStateOf(SecurityManager.isLockRequired(context)) }
             var isUnlocked by remember { mutableStateOf(!lockRequired) }
@@ -284,7 +322,71 @@ private fun UltimateMessagingShell(
     palette: ThemePalette,
     onPaletteChange: (ThemePalette) -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val activity = LocalContext.current as? MainActivity
+    val availableUpdate by UpdateNotifier.availableUpdate.collectAsState()
+    var selectedTab by remember {
+        mutableIntStateOf(
+            if (activity?.intent?.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_ABOUT_TAB, false) == true) 3 else 0
+        )
+    }
+
+    LaunchedEffect(activity?.tabRequestState?.value) {
+        if (activity?.tabRequestState?.value == true) {
+            selectedTab = 3
+            activity.tabRequestState.value = false
+        }
+    }
+
+    availableUpdate?.let { release ->
+        AlertDialog(
+            onDismissRequest = { UpdateNotifier.dismissPopup(context, clearPending = false) },
+            title = { Text("Update Available: ${release.tagName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("APK: ${release.apkAssetName}")
+                    if (release.changelog.isNotBlank()) {
+                        Text(
+                            text = release.changelog.take(400),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    UpdateNotifier.dismissPopup(context, clearPending = false)
+                    ApkDownloadService.startDownload(
+                        context = context,
+                        assetDownloadUrl = release.apkDownloadUrl,
+                        releaseTag = release.tagName,
+                        assetName = release.apkAssetName,
+                        launchInstaller = true,
+                        forDowngrade = false,
+                        respectPolicy = false
+                    )
+                }) {
+                    Text("Download & Install")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        UpdateNotifier.dismissPopup(context, clearPending = false)
+                    }) {
+                        Text("Later")
+                    }
+                    TextButton(onClick = {
+                        UpdateNotifier.dismissPopup(context, clearPending = true)
+                        selectedTab = 3
+                    }) {
+                        Text("Details")
+                    }
+                }
+            }
+        )
+    }
+
     val tabs = listOf(
         Triple("Messages", Icons.Rounded.ChatBubble, 0),
         Triple("Lab", Icons.Rounded.Science, 1),

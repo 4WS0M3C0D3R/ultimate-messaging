@@ -86,7 +86,16 @@ fun AboutUpdatesScreen(
     var autoCheck15m by remember { mutableStateOf(AutoUpdatePrefs.isEnabled(context)) }
     var lastCheckMs by remember { mutableLongStateOf(AutoUpdatePrefs.getLastCheckMs(context)) }
     var lastCachedTag by remember { mutableStateOf(AutoUpdatePrefs.getLastLatestTag(context)) }
-
+    var autoDownload by remember { mutableStateOf(AutoUpdatePrefs.isAutoDownloadEnabled(context)) }
+    var networkPolicy by remember { mutableStateOf(AutoUpdatePrefs.getNetworkPolicy(context)) }
+    fun selectNetworkPolicy(target: UpdateNetworkPolicy) {
+        val next = if (networkPolicy == target) UpdateNetworkPolicy.ANY else target
+        networkPolicy = next
+        AutoUpdatePrefs.setNetworkPolicy(context, next)
+        if (autoCheck15m) {
+            UpdateCheckWorker.syncSchedule(context, repoSlug, true)
+        }
+    }
     var lockMode by remember { mutableStateOf(SecurityManager.getLockMode(context)) }
     var biometricEnabled by remember { mutableStateOf(SecurityManager.isBiometricEnabled(context)) }
     var pinInput by remember { mutableStateOf("") }
@@ -207,12 +216,24 @@ fun AboutUpdatesScreen(
                         selectedRelease = defaultPick
 
                         if (fetched.isNotEmpty()) {
-                            val hasNewer = fetched.any {
+                            val newerRelease = fetched.firstOrNull {
                                 GitHubReleaseUpdater.compareSemverDesc(it.tagName, "v$currentClean") < 0
                             }
-                            updateState = if (hasNewer) UpdateState.UPDATE_AVAILABLE else UpdateState.UP_TO_DATE
-                            updateMessage = "Found ${fetched.size} release(s). Selected: ${defaultPick?.tagName}"
+                            if (newerRelease != null) {
+                                updateState = UpdateState.UPDATE_AVAILABLE
+                                updateMessage = "Found ${fetched.size} release(s). Latest: ${newerRelease.tagName}"
+                                UpdateNotifier.notifyNewUpdate(
+                                    context = context,
+                                    release = newerRelease,
+                                    showPopup = true,
+                                    autoDownloadIfAllowed = true
+                                )
+                            } else {
+                                updateState = UpdateState.UP_TO_DATE
+                                updateMessage = "Found ${fetched.size} release(s). Selected: ${defaultPick?.tagName}"
+                            }
                         } else {
+
                             updateState = UpdateState.UP_TO_DATE
                             updateMessage = "No release APKs found"
                         }
@@ -256,6 +277,48 @@ fun AboutUpdatesScreen(
                     "Last check: never"
                 }
                 Text(lastCheckText, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    autoDownload = !autoDownload
+                    AutoUpdatePrefs.setAutoDownloadEnabled(context, autoDownload)
+                }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = autoDownload,
+                onCheckedChange = {
+                    autoDownload = it
+                    AutoUpdatePrefs.setAutoDownloadEnabled(context, it)
+                }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Auto-download APK when update found")
+        }
+
+        listOf(
+            UpdateNetworkPolicy.WIFI,
+            UpdateNetworkPolicy.DATA,
+            UpdateNetworkPolicy.ANY
+        ).forEach { policyOption ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { selectNetworkPolicy(policyOption) }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = networkPolicy == policyOption,
+                    onCheckedChange = { selectNetworkPolicy(policyOption) }
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(policyOption.label)
             }
         }
 

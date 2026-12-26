@@ -64,7 +64,19 @@ class ApkDownloadService : Service() {
                 val assetName = intent.getStringExtra(EXTRA_ASSET_NAME).orEmpty().ifBlank { "update.apk" }
                 val launchInstaller = intent.getBooleanExtra(EXTRA_LAUNCH_INSTALLER, true)
                 val forDowngrade = intent.getBooleanExtra(EXTRA_FOR_DOWNGRADE, false)
-
+                val respectPolicy = intent.getBooleanExtra(EXTRA_RESPECT_POLICY, false)
+                val policy = AutoUpdatePrefs.getNetworkPolicy(applicationContext)
+                if (respectPolicy && !UpdateNotifier.isNetworkAllowed(applicationContext, policy)) {
+                    _status.value = DownloadStatus(
+                        phase = DownloadPhase.IDLE,
+                        tag = tag,
+                        message = "Auto-download waiting for ${policy.label}",
+                        forDowngrade = forDowngrade
+                    )
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                
                 ensureChannel()
                 val initialNotification = buildNotification(
                     title = "Downloading $tag",
@@ -239,7 +251,7 @@ class ApkDownloadService : Service() {
         private const val EXTRA_ASSET_NAME = "extra_asset_name"
         private const val EXTRA_LAUNCH_INSTALLER = "extra_launch_installer"
         private const val EXTRA_FOR_DOWNGRADE = "extra_for_downgrade"
-
+        private const val EXTRA_RESPECT_POLICY = "extra_respect_policy"
         private val _status = MutableStateFlow(DownloadStatus())
         val status: StateFlow<DownloadStatus> = _status.asStateFlow()
 
