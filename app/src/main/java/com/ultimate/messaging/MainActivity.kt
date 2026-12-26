@@ -66,6 +66,8 @@ import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
 import com.ultimate.messaging.ui.UltimateTheme
 import com.ultimate.messaging.pdu.DeliveryLabPersistence
+import com.ultimate.messaging.call.CallLabScreen
+import androidx.compose.material.icons.rounded.Call
 
 class MainActivity : AppCompatActivity() {
     internal val tabRequestState = mutableStateOf(false)
@@ -327,13 +329,13 @@ private fun UltimateMessagingShell(
     val availableUpdate by UpdateNotifier.availableUpdate.collectAsState()
     var selectedTab by remember {
         mutableIntStateOf(
-            if (activity?.intent?.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_ABOUT_TAB, false) == true) 3 else 0
+            if (activity?.intent?.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_ABOUT_TAB, false) == true) 4 else 0
         )
     }
 
     LaunchedEffect(activity?.tabRequestState?.value) {
         if (activity?.tabRequestState?.value == true) {
-            selectedTab = 3
+            selectedTab = 4
             activity.tabRequestState.value = false
         }
     }
@@ -377,7 +379,7 @@ private fun UltimateMessagingShell(
                     }
                     TextButton(onClick = {
                         UpdateNotifier.dismissPopup(context, clearPending = true)
-                        selectedTab = 3
+                        selectedTab = 4
                     }) {
                         Text("Details")
                     }
@@ -389,8 +391,9 @@ private fun UltimateMessagingShell(
     val tabs = listOf(
         Triple("Messages", Icons.Rounded.ChatBubble, 0),
         Triple("Lab", Icons.Rounded.Science, 1),
-        Triple("Root/Shizuku", Icons.Rounded.Security, 2),
-        Triple("About", Icons.Rounded.Info, 3),
+        Triple("Call", Icons.Rounded.Call, 2),
+        Triple("Root/Shizuku", Icons.Rounded.Security, 3),
+        Triple("About", Icons.Rounded.Info, 4),
     )
 
     Scaffold(
@@ -410,7 +413,8 @@ private fun UltimateMessagingShell(
         when (selectedTab) {
             0 -> MessagesScreen(modifier = Modifier.padding(innerPadding))
             1 -> DeliveryLabScreen(modifier = Modifier.padding(innerPadding))
-            2 -> PrivilegedModuleScreen(modifier = Modifier.padding(innerPadding))
+            2 -> CallLabScreen(modifier = Modifier.padding(innerPadding))
+            3 -> PrivilegedModuleScreen(modifier = Modifier.padding(innerPadding))
             else -> AboutUpdatesScreen(
                 modifier = Modifier.padding(innerPadding),
                 currentPalette = palette,
