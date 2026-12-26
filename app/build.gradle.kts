@@ -100,8 +100,9 @@ dependencies {
     implementation(project(":feature-lab"))
     implementation(project(":feature-privileged"))
     implementation(project(":feature-about"))
-
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.biometric:biometric:1.2.0-alpha05")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
