@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: android-ci
   cancel-in-progress: true
 
 permissions:
@@ -63,5 +63,10 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="v1.4.4"
           fi
+          TAG_WITH_V="v${TAG#v}"
+          APK_SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          APK_DST="Ultimate_Messaging_${TAG_WITH_V}.apk"
+          cp "$APK_SRC" "$APK_DST"
+
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
-          gh release upload "$TAG" app/build/outputs/apk/debug/*.apk --clobber
+          gh release upload "$TAG" "$APK_DST" --clobber

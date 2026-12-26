@@ -82,6 +82,13 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    applicationVariants.all {
+        outputs.all {
+            val outputImpl = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            outputImpl.outputFileName = "Ultimate_Messaging_v${versionName}.apk"
+        }
+    }
 }
 
 dependencies {

@@ -25,6 +25,7 @@ object InAppUpdateInstaller {
             val apkFile = File(updatesDir, "ultimate-messaging-update.apk")
 
             val conn = (URL(assetDownloadUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/octet-stream")
                 if (!bearerToken.isNullOrBlank()) {
@@ -35,7 +36,7 @@ object InAppUpdateInstaller {
             }
 
             conn.inputStream.use { input ->
-                val total = conn.contentLength.takeIf { it > 0 } ?: -1
+                val total = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
                 var readSoFar = 0L
                 FileOutputStream(apkFile).use { output ->
                     val buf = ByteArray(16 * 1024)
@@ -44,8 +45,8 @@ object InAppUpdateInstaller {
                         if (n <= 0) break
                         output.write(buf, 0, n)
                         readSoFar += n
-                        if (total > 0) {
-                            val pct = ((readSoFar * 100) / total).toInt().coerceIn(0, 100)
+                        if (total > 0L) {
+                            val pct = ((readSoFar * 100L) / total).toInt().coerceIn(0, 100)
                             withContext(Dispatchers.Main) { onProgress(pct) }
                         }
                     }
