@@ -23,13 +23,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -46,6 +49,10 @@ import androidx.compose.ui.unit.dp
 import com.ultimate.messaging.pdu.DeliveryReportStore
 import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.StatusReportDecoder
+import kotlinx.coroutines.delay
+
+private enum class ExportFormat { TSV, JSON }
+private enum class LabFilter { ALL, DECODED, PENDING }
 
 private fun copyWithToast(context: Context, label: String, text: String): Boolean = try {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -55,6 +62,31 @@ private fun copyWithToast(context: Context, label: String, text: String): Boolea
 } catch (_: Exception) {
     Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
     false
+}
+
+private fun PduSectionColor.toComposeColor(): Color = when (this) {
+    PduSectionColor.CYAN -> Color(0xFF00BCD4)
+    PduSectionColor.BLUE -> Color(0xFF448AFF)
+    PduSectionColor.MAGENTA -> Color(0xFFE040FB)
+    PduSectionColor.AMBER -> Color(0xFFFFB300)
+    PduSectionColor.EMERALD -> Color(0xFF00E676)
+    PduSectionColor.CRIMSON -> Color(0xFFFF5252)
+    PduSectionColor.MUTED -> Color(0xFF90A4AE)
+}
+
+private fun escapeJson(value: String): String = buildString(value.length + 8) {
+    append('"')
+    for (ch in value) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> append(ch)
+        }
+    }
+    append('"')
 }
 
 @Composable
@@ -81,9 +113,27 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val selected = remember { mutableStateMapOf<Long, Boolean>() }
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     var activeInfo by remember { mutableStateOf<PduFieldSpec?>(null) }
+    var filter by remember { mutableStateOf(LabFilter.ALL) }
+    var exportFormat by remember { mutableStateOf(ExportFormat.TSV) }
+
+    val activeCopyKey = copiedKeys.entries.firstOrNull { it.value }?.key
+    LaunchedEffect(activeCopyKey) {
+        if (activeCopyKey != null) {
+            delay(1800)
+            copiedKeys[activeCopyKey] = false
+        }
+    }
 
     fun triggerCopy(key: String, label: String, text: String) {
         if (copyWithToast(context, label, text)) copiedKeys[key] = true
+    }
+
+    val filteredReports = remember(captured, filter) {
+        when (filter) {
+            LabFilter.ALL -> captured
+            LabFilter.DECODED -> captured.filter { !it.rawPduHex.isNullOrBlank() }
+            LabFilter.PENDING -> captured.filter { it.rawPduHex.isNullOrBlank() }
+        }
     }
 
     activeInfo?.let { spec ->
@@ -119,44 +169,87 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 onClick = {
                     val chosen = captured.filter { selected[it.id] == true }
                     if (chosen.isEmpty()) {
-                        Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Select at least one report", Toast.LENGTH_SHORT).show()
                     } else {
-                        val exportText = chosen.joinToString("
-
-") { entry ->
-                            val hex = entry.rawPduHex
-                            if (!hex.isNullOrBlank()) {
-                                val r = StatusReportDecoder.decodeHex(hex)
-                                buildString {
-                                    appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef}")
-                                    r.sections.forEach {
-                                        appendLine("${it.label}	${PduFieldCatalog.sliceFor(it.label, r.rawHex)}	${it.value}")
+                        val exportText = when (exportFormat) {
+                            ExportFormat.TSV -> chosen.joinToString("\n\n") { entry ->
+                                val hex = entry.rawPduHex
+                                if (!hex.isNullOrBlank()) {
+                                    val r = StatusReportDecoder.decodeHex(hex)
+                                    buildString {
+                                        appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef}")
+                                        r.sections.forEach {
+                                            appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex)}\t${it.value}")
+                                        }
+                                        append("RAW_PDU\t${r.rawHex}")
                                     }
-                                    append("RAW_PDU	${r.rawHex}")
+                                } else {
+                                    "To: ${entry.destination}\nBody: ${entry.messageBody}\nStatus: Pending PDU callback"
                                 }
-                            } else {
-"""To: ${entry.destination}
-Body: ${entry.messageBody}
-Status: Pending PDU callback"""
+                            }
+                            ExportFormat.JSON -> chosen.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") { entry ->
+                                val hex = entry.rawPduHex
+                                if (!hex.isNullOrBlank()) {
+                                    val r = StatusReportDecoder.decodeHex(hex)
+                                    val fieldsJson = r.sections.joinToString(prefix = "[", postfix = "]") { sec ->
+                                        val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex)
+                                        "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
+                                    }
+                                    "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
+                                } else {
+                                    "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"body\":${escapeJson(entry.messageBody)},\"status\":\"PENDING\"}"
+                                }
                             }
                         }
-                        triggerCopy("export_selected", "Selected Reports", exportText)
+                        triggerCopy("export_selected", "Selected Reports (${exportFormat.name})", exportText)
                     }
                 }
             ) {
-                Text("Export Selected")
+                Text("Export ${exportFormat.name}")
             }
         }
 
-        if (captured.isEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LabFilter.entries.forEach { option ->
+                FilterChip(
+                    selected = filter == option,
+                    onClick = { filter = option },
+                    label = { Text(option.name) }
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    val allSelected = filteredReports.isNotEmpty() && filteredReports.all { selected[it.id] == true }
+                    filteredReports.forEach { selected[it.id] = !allSelected }
+                }
+            ) {
+                Text("Toggle All")
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ExportFormat.entries.forEach { fmt ->
+                FilterChip(
+                    selected = exportFormat == fmt,
+                    onClick = { exportFormat = fmt },
+                    label = { Text(fmt.name) }
+                )
+            }
+        }
+
+        if (filteredReports.isEmpty()) {
             Text(
-                "No live delivery reports captured yet. Send an SMS with Request Delivery Report enabled to inspect real PDUs here.",
+                "No delivery reports match the current filter. Send an SMS with Request Delivery Report enabled to inspect live PDUs.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        captured.forEach { entry ->
+        filteredReports.forEach { entry ->
             val cardKey = "r_${entry.id}"
             val rawHex = entry.rawPduHex
 
@@ -185,29 +278,32 @@ Status: Pending PDU callback"""
                                     triggerCopy(
                                         "$cardKey:pending",
                                         "Sent Record",
-"""To: ${entry.destination}
-Body: ${entry.messageBody}"""
+                                        "To: ${entry.destination}\nBody: ${entry.messageBody}"
                                     )
                                 }
                             )
                         }
                     } else {
                         val decoded = remember(rawHex) { StatusReportDecoder.decodeHex(rawHex) }
-                        val rows = decoded.sections.map { sec ->
-                            PduRowData(
-                                field = sec.label,
-                                pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
-                                decodedValue = sec.value,
-                                colorTag = sec.color,
-                                spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
-                            )
-                        }
-                        val fullTableText = buildString {
-                            appendLine("Field	PDU Slice	Decoded	Status")
-                            rows.forEach {
-                                appendLine("${it.field}	${it.pduSlice}	${it.decodedValue}	${decoded.statusLabel}")
+                        val rows = remember(rawHex, decoded) {
+                            decoded.sections.map { sec ->
+                                PduRowData(
+                                    field = sec.label,
+                                    pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
+                                    decodedValue = sec.value,
+                                    colorTag = sec.color,
+                                    spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
+                                )
                             }
-                            append("RAW_PDU	${decoded.rawHex}	${decoded.statusLabel}")
+                        }
+                        val fullTableText = remember(rows, decoded) {
+                            buildString {
+                                appendLine("Field\tPDU Slice\tDecoded\tStatus")
+                                rows.forEach {
+                                    appendLine("${it.field}\t${it.pduSlice}\t${it.decodedValue}\t${decoded.statusLabel}")
+                                }
+                                append("RAW_PDU\t${decoded.rawHex}\t${decoded.statusLabel}")
+                            }
                         }
 
                         Row(
@@ -253,15 +349,7 @@ Body: ${entry.messageBody}"""
                         }
 
                         rows.forEachIndexed { rIdx, row ->
-                            val tint = when (row.colorTag) {
-                                PduSectionColor.CYAN -> Color(0xFF00BCD4)
-                                PduSectionColor.BLUE -> Color(0xFF448AFF)
-                                PduSectionColor.MAGENTA -> Color(0xFFE040FB)
-                                PduSectionColor.AMBER -> Color(0xFFFFB300)
-                                PduSectionColor.EMERALD -> Color(0xFF00E676)
-                                PduSectionColor.CRIMSON -> Color(0xFFFF5252)
-                                PduSectionColor.MUTED -> Color(0xFF90A4AE)
-                            }
+                            val tint = row.colorTag.toComposeColor()
                             val rowKey = "$cardKey:r$rIdx"
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -288,7 +376,7 @@ Body: ${entry.messageBody}"""
                                 CopyStatusIcon(
                                     copied = copiedKeys["$rowKey:all"] == true,
                                     desc = "Copy row",
-                                    onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}	${row.pduSlice}	${row.decodedValue}") },
+                                    onClick = { triggerCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t${row.decodedValue}") },
                                     modifier = Modifier.weight(0.14f)
                                 )
                             }

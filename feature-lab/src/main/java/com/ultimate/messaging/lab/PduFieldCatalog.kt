@@ -9,27 +9,22 @@ data class PduFieldSpec(
 )
 
 object PduFieldCatalog {
+    private val whitespaceRegex = Regex("\\s+")
+
     fun sliceFor(label: String, rawHex: String): String {
-        val clean = rawHex.replace("\\s+".toRegex(), "")
+        val clean = rawHex.replace(whitespaceRegex, "").uppercase()
         if (clean.length < 4) return clean
-        val scaLenBytes = runCatching { clean.substring(0, 2).toInt(16) }.getOrDefault(0)
-        val scaEnd = (1 + scaLenBytes) * 2
-        val scaHex = if (clean.length >= scaEnd) clean.substring(0, scaEnd) else clean
+
+        val scaLenBytes = runCatching { clean.substring(0, 2).toInt(16) }.getOrDefault(0).coerceAtLeast(0)
+        val scaEnd = ((1 + scaLenBytes) * 2).coerceAtMost(clean.length)
+        val scaHex = clean.substring(0, scaEnd)
         val body = if (clean.length > scaEnd) clean.substring(scaEnd) else ""
 
         return when (label.uppercase()) {
             "SCA", "SMSC" -> scaHex
             "HDR" -> body.take(2)
             "MR" -> if (body.length >= 4) body.substring(2, 4) else ""
-            "TO", "RA", "DA" -> {
-                if (body.length < 6) ""
-                else {
-                    val addrDigits = runCatching { body.substring(4, 6).toInt(16) }.getOrDefault(0)
-                    val addrBytes = 1 + ((addrDigits + 1) / 2)
-                    val end = minOf(body.length, 4 + addrBytes * 2)
-                    body.substring(4, end)
-                }
-            }
+            "TO", "RA", "DA" -> addressSlice(body)
             "SCTS" -> {
                 val afterAddr = afterAddress(body)
                 if (afterAddr.length >= 14) afterAddr.substring(0, 14) else ""
@@ -50,11 +45,18 @@ object PduFieldCatalog {
         }
     }
 
-    private fun afterAddress(body: String): String {
+    private fun addressSlice(body: String): String {
         if (body.length < 6) return ""
-        val addrDigits = runCatching { body.substring(4, 6).toInt(16) }.getOrDefault(0)
+        val addrDigits = runCatching { body.substring(4, 6).toInt(16) }.getOrDefault(0).coerceAtLeast(0)
         val addrBytes = 1 + ((addrDigits + 1) / 2)
-        val start = minOf(body.length, 4 + addrBytes * 2)
+        val end = (4 + addrBytes * 2).coerceAtMost(body.length)
+        return body.substring(4, end)
+    }
+
+    private fun afterAddress(body: String): String {
+        val slice = addressSlice(body)
+        if (slice.isEmpty()) return ""
+        val start = (4 + slice.length).coerceAtMost(body.length)
         return body.substring(start)
     }
 
