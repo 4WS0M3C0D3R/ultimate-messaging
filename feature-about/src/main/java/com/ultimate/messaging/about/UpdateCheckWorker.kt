@@ -9,7 +9,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.ultimate.messaging.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -41,10 +40,19 @@ class UpdateCheckWorker(
                 latestTag = fetched.firstOrNull()?.tagName,
                 count = fetched.size
             )
-
-            val currentTag = "v${BuildConfig.VERSION_NAME.removePrefix("v").trim()}"
-            val newer = fetched.firstOrNull {
-                GitHubReleaseUpdater.compareSemverDesc(it.tagName, currentTag) < 0
+            val installedVersionName = runCatching {
+                @Suppress("DEPRECATION")
+                applicationContext.packageManager
+                    .getPackageInfo(applicationContext.packageName, 0)
+                    .versionName
+            }.getOrNull().orEmpty()
+            val currentTag = "v${installedVersionName.removePrefix("v").trim()}"
+            val newer = if (installedVersionName.isNotBlank()) {
+                fetched.firstOrNull {
+                    GitHubReleaseUpdater.compareSemverDesc(it.tagName, currentTag) < 0
+                }
+            } else {
+                null
             }
             if (newer != null) {
                 UpdateNotifier.notifyNewUpdate(

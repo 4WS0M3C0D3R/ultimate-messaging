@@ -76,7 +76,6 @@ class ApkDownloadService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                
                 ensureChannel()
                 val initialNotification = buildNotification(
                     title = "Downloading $tag",

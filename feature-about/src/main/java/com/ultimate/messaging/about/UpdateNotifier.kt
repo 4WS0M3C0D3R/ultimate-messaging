@@ -11,7 +11,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.ultimate.messaging.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,11 +88,9 @@ object UpdateNotifier {
                 releaseTag = release.tagName,
                 assetName = release.apkAssetName,
                 launchInstaller = false,
-                forDowngrade = false,
-                respectPolicy = true
+                forDowngrade = false
             )
         }
-
         if (AutoUpdatePrefs.getLastNotifiedTag(context) == release.tagName) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
@@ -103,7 +100,9 @@ object UpdateNotifier {
         }
 
         ensureChannel(context)
-        val intent = Intent(context, MainActivity::class.java).apply {
+        ensureChannel(context)
+        val intent = (context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: Intent(Intent.ACTION_MAIN).setPackage(context.packageName)).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_OPEN_ABOUT_TAB, true)
         }
@@ -113,7 +112,6 @@ object UpdateNotifier {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
         val bodyText = if (shouldAutoDownload) {
             "Auto-downloading ${release.apkAssetName} (${policy.label}). Tap to view."
         } else {
