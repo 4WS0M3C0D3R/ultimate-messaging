@@ -55,7 +55,8 @@ import com.ultimate.messaging.ui.UltimateTheme
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        super.onCreate(savedInstanceState))
+        DeliveryLabPersistence.init(applicationContext)
         setContent {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current

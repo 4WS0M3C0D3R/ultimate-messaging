@@ -33,6 +33,7 @@ object DeliveryReportStore {
             statusBadge = "PENDING"
         )
         _reports.value = listOf(item) + _reports.value
+        DeliveryLabPersistence.saveReports(_reports.value)
     }
 
     fun recordDeliveryPdu(
@@ -60,10 +61,12 @@ object DeliveryReportStore {
             current.add(0, updated)
         }
         _reports.value = current
+        DeliveryLabPersistence.saveReports(_reports.value)
     }
 
     fun clearAll() {
         _reports.value = emptyList()
+        DeliveryLabPersistence.saveReports(_reports.value)
     }
 
     private fun samePhone(a: String, b: String): Boolean {

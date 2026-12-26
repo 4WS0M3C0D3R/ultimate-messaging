@@ -12,8 +12,15 @@ android {
         applicationId = "com.ultimate.messaging"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.4.5"
+        val releaseVersionCode = providers.gradleProperty("releaseVersionCode")
+            .orElse("6")
+            .get()
+            .toIntOrNull() ?: 6
+        val releaseVersionName = providers.gradleProperty("releaseVersionName")
+            .orElse("1.4.5")
+            .get()
+        versionCode = releaseVersionCode
+        versionName = releaseVersionName
         buildConfigField("String", "GITHUB_REPO", "\"4WS0M3C0D3R/ultimate-messaging\"")
         resValue("string", "app_name", "ULTIMATE MESSAGING")
         resValue("string", "app_name_with_version", "ULTIMATE MESSAGING v${versionName}")

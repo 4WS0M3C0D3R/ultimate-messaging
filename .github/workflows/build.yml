@@ -40,6 +40,23 @@ jobs:
             echo "RESOLVED_KEYSTORE_PATH=/tmp/ci-release.jks" >> "$GITHUB_ENV"
           fi
 
+        - name: Resolve release version from tag or run
+          id: version
+          env:
+            GITHUB_REF_NAME: ${{ github.ref_name }}
+            EVENT_NAME: ${{ github.event_name }}
+            RUN_NUMBER: ${{ github.run_number }}
+          run: |
+            if [[ "$GITHUB_REF_NAME" == v* ]]; then
+              TAG="$GITHUB_REF_NAME"
+            else
+              TAG="v1.4.5-ci.${RUN_NUMBER}"
+            fi
+            VER="${TAG#v}"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "version_name=$VER" >> "$GITHUB_ENV"
+            echo "version_code=$RUN_NUMBER" >> "$GITHUB_ENV"
+
       - name: Build Debug APK
         env:
           CI: "true"
@@ -47,7 +64,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleDebug --no-daemon
+          run: gradle assembleDebug -PreleaseVersionName="${{ env.version_name }}" -PreleaseVersionCode="${{ env.version_code }}" --no-daemon
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -62,7 +79,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="v1.4.4"
+            TAG="${{ steps.version.outputs.tag }}"
           fi
           TAG_WITH_V="v${TAG#v}"
           APK_SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)

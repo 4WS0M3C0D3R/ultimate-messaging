@@ -48,6 +48,7 @@ object IncomingCaptureStore {
             rawPduHex = rawPduHex.uppercase()
         )
         _smsDelivers.value = listOf(item) + _smsDelivers.value
+        DeliveryLabPersistence.saveSmsDelivers(_smsDelivers.value)
     }
 
     fun recordMmsEvent(
@@ -72,13 +73,24 @@ object IncomingCaptureStore {
             rawHex = rawHex.uppercase()
         )
         _mmsEvents.value = listOf(item) + _mmsEvents.value
+        DeliveryLabPersistence.saveMmsEvents(_mmsEvents.value)
+    }
+
+    internal fun restoreSmsDelivers(items: List<CapturedSmsDeliver>) {
+        _smsDelivers.value = items
+    }
+    
+    internal fun restoreMmsEvents(items: List<CapturedMmsEvent>) {
+        _mmsEvents.value = items
     }
 
     fun clearSmsDelivers() {
         _smsDelivers.value = emptyList()
+        DeliveryLabPersistence.saveSmsDelivers(_smsDelivers.value)
     }
 
     fun clearMmsEvents() {
         _mmsEvents.value = emptyList()
+        DeliveryLabPersistence.saveMmsEvents(_mmsEvents.value)
     }
 }

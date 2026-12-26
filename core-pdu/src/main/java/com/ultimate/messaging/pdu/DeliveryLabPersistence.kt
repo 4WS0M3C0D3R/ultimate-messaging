@@ -1,0 +1,158 @@
+package com.ultimate.messaging.pdu
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+object DeliveryLabPersistence {
+    private const val DIR_NAME = "delivery_lab"
+    private const val SR_FILE = "status_reports.json"
+    private const val SMS_FILE = "sms_delivers.json"
+    private const val MMS_FILE = "mms_events.json"
+
+    private var appContext: Context? = null
+
+    fun init(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        loadAll(ctx)
+    }
+
+    fun saveReports(list: List<DeliveryReportRecord>) {
+        val file = file(SR_FILE) ?: return
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("id", r.id)
+                put("destination", r.destination)
+                put("messageBody", r.messageBody)
+                put("timestampMs", r.timestampMs)
+                put("rawPduHex", r.rawPduHex ?: JSONObject.NULL)
+                put("statusCode", r.statusCode ?: JSONObject.NULL)
+                put("statusBadge", r.statusBadge)
+            })
+        }
+        writeAtomic(file, arr.toString())
+    }
+
+    fun saveSmsDelivers(list: List<CapturedSmsDeliver>) {
+        val file = file(SMS_FILE) ?: return
+        val arr = JSONArray()
+        list.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("originator", s.originator)
+                put("body", s.body)
+                put("subscriptionId", s.subscriptionId)
+                put("timestampMs", s.timestampMs)
+                put("rawPduHex", s.rawPduHex)
+            })
+        }
+        writeAtomic(file, arr.toString())
+    }
+
+    fun saveMmsEvents(list: List<CapturedMmsEvent>) {
+        val file = file(MMS_FILE) ?: return
+        val arr = JSONArray()
+        list.forEach { m ->
+            arr.put(JSONObject().apply {
+                put("id", m.id)
+                put("messageType", m.messageType)
+                put("transactionId", m.transactionId)
+                put("from", m.from)
+                put("contentLocation", m.contentLocation)
+                put("sizeBytes", m.sizeBytes)
+                put("subscriptionId", m.subscriptionId)
+                put("timestampMs", m.timestampMs)
+                put("rawHex", m.rawHex)
+            })
+        }
+        writeAtomic(file, arr.toString())
+    }
+
+    private fun loadAll(ctx: Context) {
+        runCatching {
+            val srFile = File(File(ctx.filesDir, DIR_NAME), SR_FILE)
+            if (srFile.exists()) {
+                val arr = JSONArray(srFile.readText())
+                val parsed = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            DeliveryReportRecord(
+                                id = o.getLong("id"),
+                                destination = o.optString("destination"),
+                                messageBody = o.optString("messageBody"),
+                                timestampMs = o.optLong("timestampMs"),
+                                rawPduHex = if (o.isNull("rawPduHex")) null else o.optString("rawPduHex"),
+                                statusCode = if (o.isNull("statusCode")) null else o.optInt("statusCode"),
+                                statusBadge = o.optString("statusBadge", "PENDING")
+                            )
+                        )
+                    }
+                }
+                DeliveryReportStore.restore(parsed)
+            }
+        }
+        runCatching {
+            val smsFile = File(File(ctx.filesDir, DIR_NAME), SMS_FILE)
+            if (smsFile.exists()) {
+                val arr = JSONArray(smsFile.readText())
+                val parsed = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            CapturedSmsDeliver(
+                                id = o.getLong("id"),
+                                originator = o.optString("originator"),
+                                body = o.optString("body"),
+                                subscriptionId = o.optInt("subscriptionId", -1),
+                                timestampMs = o.optLong("timestampMs"),
+                                rawPduHex = o.optString("rawPduHex")
+                            )
+                        )
+                    }
+                }
+                IncomingCaptureStore.restoreSmsDelivers(parsed)
+            }
+        }
+        runCatching {
+            val mmsFile = File(File(ctx.filesDir, DIR_NAME), MMS_FILE)
+            if (mmsFile.exists()) {
+                val arr = JSONArray(mmsFile.readText())
+                val parsed = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            CapturedMmsEvent(
+                                id = o.getLong("id"),
+                                messageType = o.optString("messageType"),
+                                transactionId = o.optString("transactionId"),
+                                from = o.optString("from"),
+                                contentLocation = o.optString("contentLocation"),
+                                sizeBytes = o.optInt("sizeBytes"),
+                                subscriptionId = o.optInt("subscriptionId", -1),
+                                timestampMs = o.optLong("timestampMs"),
+                                rawHex = o.optString("rawHex")
+                            )
+                        )
+                    }
+                }
+                IncomingCaptureStore.restoreMmsEvents(parsed)
+            }
+        }
+    }
+
+    private fun file(name: String): File? {
+        val ctx = appContext ?: return null
+        val dir = File(ctx.filesDir, DIR_NAME).apply { mkdirs() }
+        return File(dir, name)
+    }
+
+    private fun writeAtomic(target: File, content: String) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content)
+        tmp.renameTo(target)
+    }
+}
