@@ -19,18 +19,27 @@ android {
 
     signingConfigs {
         create("ciRelease") {
-            val envStorePath = System.getenv("KEYSTORE_PATH")
-            val propStorePath = providers.gradleProperty("ultimateStoreFile").orNull
-            val resolvedPath = envStorePath?.takeIf { it.isNotBlank() } ?: propStorePath
+            val envStorePath = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            val propStorePath = providers.gradleProperty("ultimateStoreFile").orNull?.takeIf { it.isNotBlank() }
+            val resolvedPath = envStorePath ?: propStorePath
 
-            if (!resolvedPath.isNullOrBlank() && file(resolvedPath).exists()) {
+            val resolvedStorePassword = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+                ?: providers.gradleProperty("ultimateStorePassword").orNull?.takeIf { it.isNotBlank() }
+            val resolvedKeyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+                ?: providers.gradleProperty("ultimateKeyAlias").orNull?.takeIf { it.isNotBlank() }
+            val resolvedKeyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+                ?: providers.gradleProperty("ultimateKeyPassword").orNull?.takeIf { it.isNotBlank() }
+
+            if (resolvedPath != null &&
+                file(resolvedPath).exists() &&
+                resolvedStorePassword != null &&
+                resolvedKeyAlias != null &&
+                resolvedKeyPassword != null
+            ) {
                 storeFile = file(resolvedPath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                    ?: providers.gradleProperty("ultimateStorePassword").orNull
-                keyAlias = System.getenv("KEY_ALIAS")
-                    ?: providers.gradleProperty("ultimateKeyAlias").orNull
-                keyPassword = System.getenv("KEY_PASSWORD")
-                    ?: providers.gradleProperty("ultimateKeyPassword").orNull
+                storePassword = resolvedStorePassword
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPassword
             }
         }
     }
@@ -38,21 +47,25 @@ android {
     buildTypes {
         val isCi = System.getenv("CI") == "true"
         val ciSigning = signingConfigs.getByName("ciRelease")
+        val hasCompleteCiSigning = ciSigning.storeFile != null &&
+            !ciSigning.storePassword.isNullOrBlank() &&
+            !ciSigning.keyAlias.isNullOrBlank() &&
+            !ciSigning.keyPassword.isNullOrBlank()
 
         getByName("debug") {
             isMinifyEnabled = false
-            if (ciSigning.storeFile != null) {
+            if (hasCompleteCiSigning) {
                 signingConfig = ciSigning
             } else if (isCi) {
-                throw GradleException("CI build missing valid ciRelease keystore configuration")
+                throw GradleException("CI build missing valid ciRelease keystore configuration (KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)")
             }
         }
         getByName("release") {
             isMinifyEnabled = false
-            if (ciSigning.storeFile != null) {
+            if (hasCompleteCiSigning) {
                 signingConfig = ciSigning
             } else if (isCi) {
-                throw GradleException("CI build missing valid ciRelease keystore configuration")
+                throw GradleException("CI build missing valid ciRelease keystore configuration (KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)")
             }
         }
     }

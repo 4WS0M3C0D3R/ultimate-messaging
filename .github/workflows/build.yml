@@ -41,6 +41,12 @@ jobs:
           fi
 
       - name: Build Debug APK
+        env:
+          CI: "true"
+          KEYSTORE_PATH: /tmp/ci-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload Debug APK Artifact
