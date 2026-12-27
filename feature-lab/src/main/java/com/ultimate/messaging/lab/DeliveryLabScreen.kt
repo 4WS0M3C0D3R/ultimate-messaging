@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.ultimate.messaging.pdu.DeliveryReportStore
 import com.ultimate.messaging.pdu.IncomingCaptureStore
 import com.ultimate.messaging.pdu.PduSectionColor
+import com.ultimate.messaging.pdu.SmsDeliverDecoder
 import com.ultimate.messaging.pdu.StatusReportDecoder
 import kotlinx.coroutines.delay
 
@@ -250,7 +251,7 @@ private fun buildColorCodedHex(rawHex: String, protocol: LabProtocol = LabProtoc
     val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
     if (clean.isEmpty()) return AnnotatedString("NO_RAW_PDU")
     if (protocol == LabProtocol.SMS_DELIVER) {
-        val decoded = com.ultimate.messaging.pdu.SmsDeliverDecoder.decodeHex(clean)
+        val decoded = SmsDeliverDecoder.decodeHex(clean)
         return buildAnnotatedString {
             decoded.sections.forEach { sec ->
                 val slice = decoded.slices[sec.label].orEmpty()
@@ -438,14 +439,6 @@ private fun FieldReferenceSection(
                     }
                 }
             }
-                    Text(
-                        buildColorCodedHex(item.rawPduHex, LabProtocol.SMS_DELIVER),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.clickable { triggerCopy("$key:hex", "SMS-DELIVER PDU", item.rawPduHex) }
-                    )
-                }
-            }
         }
     }
 }
@@ -508,7 +501,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             confirmButton = { TextButton(onClick = { activeInfo = null }) { Text("Close") } }
         )
     }
-    
+
     if (showHexInjector) {
         AlertDialog(
             onDismissRequest = { showHexInjector = false },
@@ -608,7 +601,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                     appendLine("SENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}")
                                                 }
                                                 r.sections.forEach {
-                                                    appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex)}\t${it.value}")
+                                                    appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex, LabProtocol.STATUS_REPORT)}\t${it.value}")
                                                 }
                                                 append("RAW_PDU\t${r.rawHex}")
                                             }
@@ -624,7 +617,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             val r = StatusReportDecoder.decodeHex(hex)
                                             val sentHex = textToPduHex(entry.messageBody)
                                             val fieldsJson = r.sections.joinToString(prefix = "[", postfix = "]") { sec ->
-                                                val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex)
+                                                val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex, LabProtocol.STATUS_REPORT)
                                                 "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
                                             }
                                             "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"pduBytes\":${r.rawHex.length / 2},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
@@ -635,6 +628,76 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     }
                                 }
                             }
+                            LabProtocol.SMS_DELIVER -> {
+                                if (smsDelivers.isNotEmpty()) {
+                                    when (exportFormat) {
+                                        ExportFormat.TSV -> smsDelivers.joinToString("\n") {
+                                            val t = analyzeTextTelemetry(it.body)
+                                            "${it.id}\t${it.originator}\tSIM:${it.subscriptionId}\t${it.rawPduHex.length / 2}B\t${t.encodingHint}:${t.segmentEstimate}seg\t${it.rawPduHex}\t${it.body}"
+                                        }
+                                        ExportFormat.JSON -> smsDelivers.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
+                                            val t = analyzeTextTelemetry(it.body)
+                                            "{\"id\":${it.id},\"origin\":${escapeJson(it.originator)},\"subId\":${it.subscriptionId},\"pduBytes\":${it.rawPduHex.length / 2},\"encodingHint\":${escapeJson(t.encodingHint)},\"segmentEstimate\":${t.segmentEstimate},\"pdu\":${escapeJson(it.rawPduHex)},\"body\":${escapeJson(it.body)}}"
+                                        }
+                                    }
+                                } else {
+                                    PduFieldCatalog.incomingSmsDeliverSpecs.joinToString("\n") {
+                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
+                                    }
+                                }
+                            }
+                            LabProtocol.MMS -> {
+                                if (mmsEvents.isNotEmpty()) {
+                                    when (exportFormat) {
+                                        ExportFormat.TSV -> mmsEvents.joinToString("\n") {
+                                            "${it.id}\t${it.messageType}\t${it.transactionId}\t${it.sizeBytes}\t${it.contentLocation}"
+                                        }
+                                        ExportFormat.JSON -> mmsEvents.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
+                                            "{\"id\":${it.id},\"type\":${escapeJson(it.messageType)},\"txId\":${escapeJson(it.transactionId)},\"size\":${it.sizeBytes},\"url\":${escapeJson(it.contentLocation)}}"
+                                        }
+                                    }
+                                } else {
+                                    PduFieldCatalog.incomingMmsSpecs.joinToString("\n") {
+                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
+                                    }
+                                }
+                            }
+                        }
+                        triggerCopy("export_${protocol.name}", "${protocol.label} (${exportFormat.name})", exportText)
+                    }
+                ) {
+                    Text("Export ${exportFormat.name}")
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StatusPill("0x00 DELIV", Color(0xFF00E676))
+            StatusPill("0x20 TEMP", Color(0xFFFFB300))
+            StatusPill("0x40+ FAIL", Color(0xFFFF5252))
+            StatusPill("SMSC/DT", Color(0xFF00E5FF))
+            StatusPill("TP-RA", Color(0xFFFFCA28))
+            StatusPill("TP-MR", Color(0xFFEA80FC))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LabProtocol.entries.forEach { item ->
+                FilterChip(
+                    selected = protocol == item,
+                    onClick = { protocol = item },
+                    label = { Text(item.label) }
+                )
+            }
+        }
+
+        when (protocol) {
             LabProtocol.SMS_DELIVER -> {
                 if (smsDelivers.isNotEmpty()) {
                     smsDelivers.forEach { item ->
@@ -642,7 +705,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         val expanded = expandedCards[key] ?: true
                         val telemetry = remember(item.body) { analyzeTextTelemetry(item.body) }
                         val decodedDeliver = remember(item.rawPduHex) {
-                            com.ultimate.messaging.pdu.SmsDeliverDecoder.decodeHex(item.rawPduHex)
+                            SmsDeliverDecoder.decodeHex(item.rawPduHex)
                         }
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -792,6 +855,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     onInfo = { activeInfo = it }
                 )
             }
+
             LabProtocol.MMS -> {
                 if (mmsEvents.isNotEmpty()) {
                     mmsEvents.forEach { ev ->
@@ -841,6 +905,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     onInfo = { activeInfo = it }
                 )
             }
+
             LabProtocol.STATUS_REPORT -> {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -980,10 +1045,10 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             add(
                                                 PduRowData(
                                                     field = sec.label,
-                                                    pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
+                                                    pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex, LabProtocol.STATUS_REPORT),
                                                     decodedValue = sec.value,
                                                     colorTag = sec.color,
-                                                    spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
+                                                    spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex, LabProtocol.STATUS_REPORT)
                                                 )
                                             )
                                         }
@@ -1191,7 +1256,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                buildColorCodedHex(decoded.rawHex),
+                                                buildColorCodedHex(decoded.rawHex, LabProtocol.STATUS_REPORT),
                                                 fontFamily = FontFamily.Monospace,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 modifier = Modifier.weight(1f).clickable { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
