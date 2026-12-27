@@ -642,82 +642,15 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     }
                                 }
                             }
-                            LabProtocol.SMS_DELIVER -> {
-                                if (smsDelivers.isNotEmpty()) {
-                                    when (exportFormat) {
-                                        ExportFormat.TSV -> smsDelivers.joinToString("\n") {
-                                            val t = analyzeTextTelemetry(it.body)
-                                            "${it.id}\t${it.originator}\tSIM:${it.subscriptionId}\t${it.rawPduHex.length / 2}B\t${t.encodingHint}:${t.segmentEstimate}seg\t${it.rawPduHex}\t${it.body}"
-                                        }
-                                        ExportFormat.JSON -> smsDelivers.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
-                                            val t = analyzeTextTelemetry(it.body)
-                                            "{\"id\":${it.id},\"origin\":${escapeJson(it.originator)},\"subId\":${it.subscriptionId},\"pduBytes\":${it.rawPduHex.length / 2},\"encodingHint\":${escapeJson(t.encodingHint)},\"segmentEstimate\":${t.segmentEstimate},\"pdu\":${escapeJson(it.rawPduHex)},\"body\":${escapeJson(it.body)}}"
-                                        }
-                                    }
-                                } else {
-                                    PduFieldCatalog.incomingSmsDeliverSpecs.joinToString("\n") {
-                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
-                                    }
-                                }
-                            }
-                            LabProtocol.MMS -> {
-                                if (mmsEvents.isNotEmpty()) {
-                                    when (exportFormat) {
-                                        ExportFormat.TSV -> mmsEvents.joinToString("\n") {
-                                            "${it.id}\t${it.messageType}\t${it.transactionId}\t${it.sizeBytes}\t${it.contentLocation}"
-                                        }
-                                        ExportFormat.JSON -> mmsEvents.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") {
-                                            "{\"id\":${it.id},\"type\":${escapeJson(it.messageType)},\"txId\":${escapeJson(it.transactionId)},\"size\":${it.sizeBytes},\"url\":${escapeJson(it.contentLocation)}}"
-                                        }
-                                    }
-                                } else {
-                                    PduFieldCatalog.incomingMmsSpecs.joinToString("\n") {
-                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
-                                    }
-                                }
-                            }
-                        }
-                        triggerCopy("export_${protocol.name}", "${protocol.label} (${exportFormat.name})", exportText)
-                    }
-                ) {
-                    Text("Export ${exportFormat.name}")
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            StatusPill("0x00 DELIV", Color(0xFF00E676))
-            StatusPill("0x20 TEMP", Color(0xFFFFB300))
-            StatusPill("0x40+ FAIL", Color(0xFFFF5252))
-            StatusPill("SMSC/DT", Color(0xFF00E5FF))
-            StatusPill("TP-RA", Color(0xFFFFCA28))
-            StatusPill("TP-MR", Color(0xFFEA80FC))
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LabProtocol.entries.forEach { item ->
-                FilterChip(
-                    selected = protocol == item,
-                    onClick = { protocol = item },
-                    label = { Text(item.label) }
-                )
-            }
-        }
-
-        when (protocol) {
             LabProtocol.SMS_DELIVER -> {
                 if (smsDelivers.isNotEmpty()) {
                     smsDelivers.forEach { item ->
                         val key = "sms_${item.id}"
                         val expanded = expandedCards[key] ?: true
                         val telemetry = remember(item.body) { analyzeTextTelemetry(item.body) }
+                        val decodedDeliver = remember(item.rawPduHex) {
+                            com.ultimate.messaging.pdu.SmsDeliverDecoder.decodeHex(item.rawPduHex)
+                        }
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
@@ -731,7 +664,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("From: ${item.originator} • SIM ${item.subscriptionId}", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFFCA28))
+                                        Text(
+                                            "From: ${item.originator} • SIM ${item.subscriptionId}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = Color(0xFFFFCA28)
+                                        )
                                         Text(
                                             "${item.rawPduHex.length / 2} B • ${telemetry.encodingHint} • ${telemetry.charCount} chars • ~${telemetry.segmentEstimate} seg",
                                             style = MaterialTheme.typography.labelSmall,
@@ -742,7 +679,13 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     CopyStatusIcon(
                                         copied = copiedKeys["$key:copy"] == true,
                                         desc = "Copy SMS-DELIVER",
-                                        onClick = { triggerCopy("$key:copy", "SMS-DELIVER", "${item.originator}\t${item.rawPduHex}\t${item.body}") }
+                                        onClick = {
+                                            triggerCopy(
+                                                "$key:copy",
+                                                "SMS-DELIVER",
+                                                "${item.originator}\t${item.rawPduHex}\t${item.body}"
+                                            )
+                                        }
                                     )
                                     IconButton(onClick = { expandedCards[key] = !expanded }, modifier = Modifier.size(32.dp)) {
                                         Icon(
@@ -754,11 +697,93 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 AnimatedVisibility(visible = expanded) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(item.body, style = MaterialTheme.typography.bodyMedium)
+                                        if (item.rawPduHex.isNotBlank()) {
+                                            decodedDeliver.sections.forEachIndexed { rIdx, sec ->
+                                                val slice = decodedDeliver.slices[sec.label].orEmpty()
+                                                val tint = sec.color.toComposeColor()
+                                                val rowKey = "$key:r$rIdx"
+                                                val isSmsc = sec.label == "SMSC"
+                                                val smscDecoded = if (isSmsc) bestSmscDecode(slice, sec.value) else null
+                                                val smscExpanded: Boolean = expandedSmscRows[rowKey] == true
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(tint.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
+                                                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        sec.label,
+                                                        color = tint,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        modifier = Modifier.weight(0.26f)
+                                                    )
+                                                    Text(
+                                                        slice.ifBlank { "—" },
+                                                        color = if (isSmsc) Color(0xFF00E5FF) else tint,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        modifier = Modifier
+                                                            .weight(0.24f)
+                                                            .clickable {
+                                                                if (isSmsc && smscDecoded != null) {
+                                                                    expandedSmscRows[rowKey] = !smscExpanded
+                                                                } else {
+                                                                    triggerCopy("$rowKey:s", sec.label, slice)
+                                                                }
+                                                            }
+                                                    )
+                                                    Text(
+                                                        if (isSmsc && smscDecoded != null) {
+                                                            "${sec.value} ${if (smscExpanded) "▲" else "▼"}"
+                                                        } else {
+                                                            sec.value
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        modifier = Modifier
+                                                            .weight(0.36f)
+                                                            .clickable {
+                                                                if (isSmsc && smscDecoded != null) {
+                                                                    expandedSmscRows[rowKey] = !smscExpanded
+                                                                } else {
+                                                                    triggerCopy("$rowKey:v", sec.label, sec.value)
+                                                                }
+                                                            }
+                                                    )
+                                                    CopyStatusIcon(
+                                                        copied = copiedKeys["$rowKey:all"] == true,
+                                                        desc = "Copy row",
+                                                        onClick = {
+                                                            triggerCopy(
+                                                                "$rowKey:all",
+                                                                sec.label,
+                                                                "${sec.label}\t$slice\t${sec.value}"
+                                                            )
+                                                        },
+                                                        modifier = Modifier.weight(0.14f)
+                                                    )
+                                                }
+                                                if (isSmsc && smscDecoded != null) {
+                                                    AnimatedVisibility(visible = smscExpanded) {
+                                                        Text(
+                                                            "Decoded: ${smscDecoded.decodedAddress} • ToA ${smscDecoded.toaHex} (${smscDecoded.tonDescription})",
+                                                            color = Color(0xFF00E5FF),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                HorizontalDivider()
+                                            }
+                                        }
                                         Text(
-                                            buildColorCodedHex(item.rawPduHex),
+                                            buildColorCodedHex(item.rawPduHex, LabProtocol.SMS_DELIVER),
                                             fontFamily = FontFamily.Monospace,
                                             style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.clickable { triggerCopy("$key:hex", "SMS-DELIVER PDU", item.rawPduHex) }
+                                            modifier = Modifier.clickable {
+                                                triggerCopy("$key:hex", "SMS-DELIVER PDU", item.rawPduHex)
+                                            }
                                         )
                                     }
                                 }
