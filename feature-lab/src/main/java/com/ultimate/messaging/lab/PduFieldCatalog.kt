@@ -38,11 +38,19 @@ object PduFieldCatalog {
         PduFieldSpec("X-Mms-Content-Location", "Fetch URL", "URI", "http://mmsc/...", "MMSC URL used to fetch the multimedia body.", "OMA-TS-MMS-ENC", PduSectionColor.CRIMSON)
     )
 
-    fun sliceFor(label: String, rawHex: String): String {
-        val clean = rawHex.uppercase()
+    fun sliceFor(label: String, rawHex: String, protocol: LabProtocol = LabProtocol.STATUS_REPORT): String {
+        val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
         if (clean.isBlank()) return "—"
+        if (protocol == LabProtocol.SMS_DELIVER) {
+            val decoded = com.ultimate.messaging.pdu.SmsDeliverDecoder.decodeHex(clean)
+            val key = decoded.slices.keys.firstOrNull { label.startsWith(it) }
+            return key?.let { decoded.slices[it] }.orEmpty().ifBlank { clean.take(8) }
+        }
         return when {
-            label.startsWith("SMSC") -> clean.take(6)
+            label.startsWith("SMSC") -> {
+                val len = clean.take(2).toIntOrNull(16) ?: 0
+                clean.take((1 + len) * 2).ifBlank { clean.take(6) }
+            }
             label.startsWith("TP-MTI") -> clean.drop(2).take(2)
             label.startsWith("TP-MR") -> clean.drop(4).take(2)
             label.startsWith("TP-RA") -> clean.drop(6).take(14)
@@ -53,8 +61,22 @@ object PduFieldCatalog {
         }
     }
 
-    fun specFor(label: String, rawHex: String): PduFieldSpec {
-        val slice = sliceFor(label, rawHex)
+    fun specFor(label: String, rawHex: String, protocol: LabProtocol = LabProtocol.STATUS_REPORT): PduFieldSpec {
+        val slice = sliceFor(label, rawHex, protocol)
+        if (protocol == LabProtocol.SMS_DELIVER) {
+            val baseKey = when {
+                label.startsWith("SMSC") -> "SCA"
+                label.startsWith("TP-MTI") -> "TP-MTI/MMS"
+                label.startsWith("TP-OA") -> "TP-OA"
+                label.startsWith("TP-PID") -> "TP-PID"
+                label.startsWith("TP-DCS") -> "TP-DCS"
+                label.startsWith("TP-SCTS") -> "TP-SCTS"
+                else -> "TP-UDL/UD"
+            }
+            val base = incomingSmsDeliverSpecs.firstOrNull { it.key == baseKey }
+            return base?.copy(hexSlice = slice, sampleValue = label)
+                ?: PduFieldSpec(label, label, slice, label, "3GPP TS 23.040 SMS-DELIVER field.", "3GPP TS 23.040", PduSectionColor.MUTED)
+        }
         return when {
             label.startsWith("SMSC") -> PduFieldSpec("SMSC", "Service Centre Address", slice, label, "Length-prefixed SMSC address.", "3GPP TS 23.040", PduSectionColor.CYAN)
             label.startsWith("TP-MTI") -> PduFieldSpec("TP-MTI/FLAGS", "First Octet Flags", slice, label, "Message type indicator & status report qualifiers.", "3GPP TS 23.040 §9.2.3.1", PduSectionColor.BLUE)

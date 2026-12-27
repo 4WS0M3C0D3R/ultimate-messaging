@@ -19,11 +19,12 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val grouped = messages.groupBy { it.originatingAddress.orEmpty() }
         for ((origin, parts) in grouped) {
             val body = parts.joinToString("") { it.displayMessageBody.orEmpty() }
-            val hex = parts.joinToString("") { msg ->
-                msg.pdu?.joinToString("") { "%02X".format(it) }.orEmpty()
+            val partHexes = parts.mapNotNull { msg ->
+                msg.pdu?.joinToString("") { "%02X".format(it) }?.takeIf { it.isNotBlank() }
             }
+            val hex = partHexes.firstOrNull().orEmpty()
             val ts = parts.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
-            Log.i("ULTIMATE_SMS", "origin=$origin subId=$subId pduLen=${hex.length / 2}")
+            Log.i("ULTIMATE_SMS", "origin=$origin subId=$subId parts=${partHexes.size} pduLen=${hex.length / 2}")
 
             IncomingCaptureStore.recordSmsDeliver(
                 originator = origin.ifBlank { "UNKNOWN" },

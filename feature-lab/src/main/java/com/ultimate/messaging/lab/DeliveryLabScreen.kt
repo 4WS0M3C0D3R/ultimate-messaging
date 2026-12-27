@@ -246,9 +246,22 @@ private fun textToPduHex(text: String): String {
     return text.toByteArray(Charsets.UTF_8).joinToString("") { "%02X".format(it) }
 }
 
-private fun buildColorCodedHex(rawHex: String): AnnotatedString {
+private fun buildColorCodedHex(rawHex: String, protocol: LabProtocol = LabProtocol.STATUS_REPORT): AnnotatedString {
     val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
     if (clean.isEmpty()) return AnnotatedString("NO_RAW_PDU")
+    if (protocol == LabProtocol.SMS_DELIVER) {
+        val decoded = com.ultimate.messaging.pdu.SmsDeliverDecoder.decodeHex(clean)
+        return buildAnnotatedString {
+            decoded.sections.forEach { sec ->
+                val slice = decoded.slices[sec.label].orEmpty()
+                if (slice.isNotEmpty()) {
+                    withStyle(SpanStyle(color = sec.color.toComposeColor(), fontWeight = FontWeight.SemiBold)) {
+                        append(slice)
+                    }
+                }
+            }
+        }
+    }
     val byteLen = clean.length / 2
     return buildAnnotatedString {
         if (clean.length < 52) {
@@ -363,66 +376,81 @@ private fun FieldReferenceSection(
             }
 
             AnimatedVisibility(visible = expanded) {
+                val decodedDeliver = remember(item.rawPduHex) {
+                    com.ultimate.messaging.pdu.SmsDeliverDecoder.decodeHex(item.rawPduHex)
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(6.dp))
-                            .padding(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.32f))
-                        Text("Size / Type", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.28f))
-                        Text("Sample", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))
-                        Text("Row", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.14f))
-                    }
-
-                    specs.forEachIndexed { idx, spec ->
-                        val rowKey = "$sectionKey:r$idx"
-                        val tint = spec.color.toComposeColor()
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(Modifier.weight(0.32f), verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(tint)
-                                )
+                    Text(item.body, style = MaterialTheme.typography.bodyMedium)
+                    if (item.rawPduHex.isNotBlank()) {
+                        decodedDeliver.sections.forEachIndexed { rIdx, sec ->
+                            val slice = decodedDeliver.slices[sec.label].orEmpty()
+                            val tint = sec.color.toComposeColor()
+                            val rowKey = "$key:r$rIdx"
+                            val isSmsc = sec.label == "SMSC"
+                            val smscDecoded = if (isSmsc) bestSmscDecode(slice, sec.value) else null
+                            val smscExpanded = expandedSmscRows[rowKey] == true
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(tint.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    spec.key,
+                                    sec.label,
                                     color = tint,
                                     fontWeight = FontWeight.SemiBold,
                                     style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(start = 6.dp).weight(1f, false)
+                                    modifier = Modifier.weight(0.26f)
                                 )
-                                IconButton(onClick = { onInfo(spec) }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
+                                Text(
+                                    slice.ifBlank { "—" },
+                                    color = if (isSmsc) Color(0xFF00E5FF) else tint,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier
+                                        .weight(0.24f)
+                                        .clickable {
+                                            if (isSmsc && smscDecoded != null) expandedSmscRows[rowKey] = !smscExpanded
+                                            else triggerCopy("$rowKey:s", sec.label, slice)
+                                        }
+                                )
+                                Text(
+                                    if (isSmsc && smscDecoded != null) "${sec.value} ${if (smscExpanded) "▲" else "▼"}" else sec.value,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .weight(0.36f)
+                                        .clickable {
+                                            if (isSmsc && smscDecoded != null) expandedSmscRows[rowKey] = !smscExpanded
+                                            else triggerCopy("$rowKey:v", sec.label, sec.value)
+                                        }
+                                )
+                                CopyStatusIcon(
+                                    copied = copiedKeys["$rowKey:all"] == true,
+                                    desc = "Copy row",
+                                    onClick = { triggerCopy("$rowKey:all", sec.label, "${sec.label}\t$slice\t${sec.value}") },
+                                    modifier = Modifier.weight(0.14f)
+                                )
+                            }
+                            if (isSmsc && smscDecoded != null) {
+                                AnimatedVisibility(visible = smscExpanded) {
+                                    Text(
+                                        "Decoded: ${smscDecoded.decodedAddress} • ToA ${smscDecoded.toaHex} (${smscDecoded.tonDescription})",
+                                        color = Color(0xFF00E5FF),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
                                 }
                             }
-                            Text(
-                                spec.hexSlice,
-                                color = tint,
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.weight(0.28f).clickable { onCopy("$rowKey:s", "${spec.key} Type", spec.hexSlice) }
-                            )
-                            Text(
-                                spec.sampleValue.ifBlank { "—" },
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(0.26f).clickable { onCopy("$rowKey:v", spec.key, spec.sampleValue) }
-                            )
-                            CopyStatusIcon(
-                                copied = copiedKeys["$rowKey:all"] == true,
-                                desc = "Copy row",
-                                onClick = { onCopy("$rowKey:all", "Row", "${spec.key}\t${spec.hexSlice}\t${spec.sampleValue}\t${spec.description}") },
-                                modifier = Modifier.weight(0.14f)
-                            )
+                            HorizontalDivider()
                         }
-                        HorizontalDivider()
                     }
+                    Text(
+                        buildColorCodedHex(item.rawPduHex, LabProtocol.SMS_DELIVER),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.clickable { triggerCopy("$key:hex", "SMS-DELIVER PDU", item.rawPduHex) }
+                    )
                 }
             }
         }
