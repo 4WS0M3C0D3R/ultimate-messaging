@@ -40,14 +40,8 @@ object UpdateNotifier {
 
     fun syncPendingFromPrefs(context: Context) {
         if (_availableUpdate.value == null) {
-            val currentVersion = installedVersionName(context)
-            val pending = AutoUpdatePrefs.getPendingUpdate(context) ?: return
-            if (currentVersion.isNotBlank() &&
-                !AutoUpdatePrefs.isNewerRelease(currentVersion, pending.tagName)
-            ) {
-                AutoUpdatePrefs.setPendingUpdate(context, null)
-                return
-            }
+            val currentVersion = installedVersionName(context).takeIf { it.isNotBlank() }
+            val pending = AutoUpdatePrefs.getPendingUpdate(context, currentVersion) ?: return
             _availableUpdate.value = pending
         }
     }
@@ -92,7 +86,7 @@ object UpdateNotifier {
         context: Context,
         release: ReleaseAssetOption,
         showPopup: Boolean = true,
-        autoDownloadIfAllowed: Boolean = true
+        @Suppress("UNUSED_PARAMETER") autoDownloadIfAllowed: Boolean = true
     ) {
         val currentVersion = installedVersionName(context)
         if (currentVersion.isNotBlank() &&
@@ -100,6 +94,8 @@ object UpdateNotifier {
         ) {
             AutoUpdatePrefs.setPendingUpdate(context, null)
             _availableUpdate.value = null
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            mgr.cancel(NOTIFICATION_ID)
             return
         }
 
@@ -121,17 +117,32 @@ object UpdateNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val notes = release.changelog.trim()
+        val bodyText = if (notes.isNotEmpty()) {
+            notes.lineSequence().first().take(160)
+        } else {
+            "${release.apkAssetName} is ready to view or install."
+        }
+
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Update available: ${release.tagName}")
             .setContentText(bodyText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(notes.ifEmpty { bodyText }))
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
 
-        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        mgr.notify(NOTIFICATION_ID, notif)
+        val canPostNotifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        
+        if (canPostNotifications) {
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            mgr.notify(NOTIFICATION_ID, notif)
+        }
         AutoUpdatePrefs.setLastNotifiedTag(context, release.tagName)
     }
 }

@@ -125,7 +125,7 @@ object AutoUpdatePrefs {
             }
             return false
         }
-        return true
+        return false
     }
     
     fun getPendingUpdate(context: Context, currentVersionName: String? = null): ReleaseAssetOption? {
