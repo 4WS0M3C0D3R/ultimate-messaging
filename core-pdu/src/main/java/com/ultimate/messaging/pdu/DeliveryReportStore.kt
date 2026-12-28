@@ -124,9 +124,9 @@ object DeliveryReportStore {
     
     fun delete(id: Long) {
         synchronized(lock) {
-            val updated = _reports.value.filterNot { it.id == id }
-            _reports.value = updated
-            DeliveryLabPersistence.saveReports(updated)
+            val next = _reports.value.filterNot { it.id == id }
+            _reports.value = next
+            DeliveryLabPersistence.saveReports(next)
         }
     }
 

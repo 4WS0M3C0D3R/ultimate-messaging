@@ -113,17 +113,17 @@ object IncomingCaptureStore {
     
     fun deleteSmsDeliver(id: Long) {
         synchronized(lock) {
-            val updated = _smsDelivers.value.filterNot { it.id == id }
-            _smsDelivers.value = updated
-            DeliveryLabPersistence.saveSmsDelivers(updated)
+            val next = _smsDelivers.value.filterNot { it.id == id }
+            _smsDelivers.value = next
+            DeliveryLabPersistence.saveSmsDelivers(next)
         }
     }
     
     fun deleteMmsEvent(id: Long) {
         synchronized(lock) {
-            val updated = _mmsEvents.value.filterNot { it.id == id }
-            _mmsEvents.value = updated
-            DeliveryLabPersistence.saveMmsEvents(updated)
+            val next = _mmsEvents.value.filterNot { it.id == id }
+            _mmsEvents.value = next
+            DeliveryLabPersistence.saveMmsEvents(next)
         }
     }
 }
