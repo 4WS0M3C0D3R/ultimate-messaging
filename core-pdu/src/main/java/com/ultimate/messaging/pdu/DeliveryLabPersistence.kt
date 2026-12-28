@@ -1,6 +1,10 @@
 package com.ultimate.messaging.pdu
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -11,6 +15,7 @@ object DeliveryLabPersistence {
     private const val SMS_FILE = "sms_delivers.json"
     private const val MMS_FILE = "mms_events.json"
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var appContext: Context? = null
 
     fun init(context: Context) {
@@ -20,55 +25,64 @@ object DeliveryLabPersistence {
     }
 
     fun saveReports(list: List<DeliveryReportRecord>) {
-        val file = file(SR_FILE) ?: return
-        val arr = JSONArray()
-        list.forEach { r ->
-            arr.put(JSONObject().apply {
-                put("id", r.id)
-                put("destination", r.destination)
-                put("messageBody", r.messageBody)
-                put("timestampMs", r.timestampMs)
-                put("rawPduHex", r.rawPduHex ?: JSONObject.NULL)
-                put("statusCode", r.statusCode ?: JSONObject.NULL)
-                put("statusBadge", r.statusBadge)
-            })
+        val snapshot = list.toList()
+        ioScope.launch {
+            val file = file(SR_FILE) ?: return@launch
+            val arr = JSONArray()
+            snapshot.forEach { r ->
+                arr.put(JSONObject().apply {
+                    put("id", r.id)
+                    put("destination", r.destination)
+                    put("messageBody", r.messageBody)
+                    put("timestampMs", r.timestampMs)
+                    put("rawPduHex", r.rawPduHex ?: JSONObject.NULL)
+                    put("statusCode", r.statusCode ?: JSONObject.NULL)
+                    put("statusBadge", r.statusBadge)
+                })
+            }
+            writeAtomic(file, arr.toString())
         }
-        writeAtomic(file, arr.toString())
     }
 
     fun saveSmsDelivers(list: List<CapturedSmsDeliver>) {
-        val file = file(SMS_FILE) ?: return
-        val arr = JSONArray()
-        list.forEach { s ->
-            arr.put(JSONObject().apply {
-                put("id", s.id)
-                put("originator", s.originator)
-                put("body", s.body)
-                put("subscriptionId", s.subscriptionId)
-                put("timestampMs", s.timestampMs)
-                put("rawPduHex", s.rawPduHex)
-            })
+        val snapshot = list.toList()
+        ioScope.launch {
+            val file = file(SMS_FILE) ?: return@launch
+            val arr = JSONArray()
+            snapshot.forEach { s ->
+                arr.put(JSONObject().apply {
+                    put("id", s.id)
+                    put("originator", s.originator)
+                    put("body", s.body)
+                    put("subscriptionId", s.subscriptionId)
+                    put("timestampMs", s.timestampMs)
+                    put("rawPduHex", s.rawPduHex)
+                })
+            }
+            writeAtomic(file, arr.toString())
         }
-        writeAtomic(file, arr.toString())
     }
 
     fun saveMmsEvents(list: List<CapturedMmsEvent>) {
-        val file = file(MMS_FILE) ?: return
-        val arr = JSONArray()
-        list.forEach { m ->
-            arr.put(JSONObject().apply {
-                put("id", m.id)
-                put("messageType", m.messageType)
-                put("transactionId", m.transactionId)
-                put("from", m.from)
-                put("contentLocation", m.contentLocation)
-                put("sizeBytes", m.sizeBytes)
-                put("subscriptionId", m.subscriptionId)
-                put("timestampMs", m.timestampMs)
-                put("rawHex", m.rawHex)
-            })
+        val snapshot = list.toList()
+        ioScope.launch {
+            val file = file(MMS_FILE) ?: return@launch
+            val arr = JSONArray()
+            snapshot.forEach { m ->
+                arr.put(JSONObject().apply {
+                    put("id", m.id)
+                    put("messageType", m.messageType)
+                    put("transactionId", m.transactionId)
+                    put("from", m.from)
+                    put("contentLocation", m.contentLocation)
+                    put("sizeBytes", m.sizeBytes)
+                    put("subscriptionId", m.subscriptionId)
+                    put("timestampMs", m.timestampMs)
+                    put("rawHex", m.rawHex)
+                })
+            }
+            writeAtomic(file, arr.toString())
         }
-        writeAtomic(file, arr.toString())
     }
 
     private fun loadAll(ctx: Context) {
@@ -151,8 +165,12 @@ object DeliveryLabPersistence {
     }
 
     private fun writeAtomic(target: File, content: String) {
-        val tmp = File(target.parentFile, "${target.name}.tmp")
+        val parent = target.parentFile ?: return
+        val tmp = File(parent, "${target.name}.tmp")
         tmp.writeText(content)
-        tmp.renameTo(target)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content)
+            tmp.delete()
+        }
     }
 }

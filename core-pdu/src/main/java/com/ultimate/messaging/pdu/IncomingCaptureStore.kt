@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+private const val MAX_INCOMING_RECORDS = 500
+
 data class CapturedSmsDeliver(
     val id: Long,
     val originator: String,
@@ -26,6 +28,7 @@ data class CapturedMmsEvent(
 )
 
 object IncomingCaptureStore {
+    private val lock = Any()
     private val _smsDelivers = MutableStateFlow<List<CapturedSmsDeliver>>(emptyList())
     val smsDelivers: StateFlow<List<CapturedSmsDeliver>> = _smsDelivers.asStateFlow()
 
@@ -39,16 +42,19 @@ object IncomingCaptureStore {
         rawPduHex: String,
         id: Long = System.currentTimeMillis()
     ) {
-        val item = CapturedSmsDeliver(
-            id = id,
-            originator = originator,
-            body = body,
-            subscriptionId = subscriptionId,
-            timestampMs = System.currentTimeMillis(),
-            rawPduHex = rawPduHex.uppercase()
-        )
-        _smsDelivers.value = listOf(item) + _smsDelivers.value
-        DeliveryLabPersistence.saveSmsDelivers(_smsDelivers.value)
+        synchronized(lock) {
+            val item = CapturedSmsDeliver(
+                id = id,
+                originator = originator,
+                body = body,
+                subscriptionId = subscriptionId,
+                timestampMs = System.currentTimeMillis(),
+                rawPduHex = rawPduHex.uppercase()
+            )
+            val next = (listOf(item) + _smsDelivers.value).take(MAX_INCOMING_RECORDS)
+            _smsDelivers.value = next
+            DeliveryLabPersistence.saveSmsDelivers(next)
+        }
     }
 
     fun recordMmsEvent(
@@ -61,36 +67,47 @@ object IncomingCaptureStore {
         rawHex: String,
         id: Long = System.currentTimeMillis()
     ) {
-        val item = CapturedMmsEvent(
-            id = id,
-            messageType = messageType,
-            transactionId = transactionId,
-            from = from,
-            contentLocation = contentLocation,
-            sizeBytes = sizeBytes,
-            subscriptionId = subscriptionId,
-            timestampMs = System.currentTimeMillis(),
-            rawHex = rawHex.uppercase()
-        )
-        _mmsEvents.value = listOf(item) + _mmsEvents.value
-        DeliveryLabPersistence.saveMmsEvents(_mmsEvents.value)
+        synchronized(lock) {
+            val item = CapturedMmsEvent(
+                id = id,
+                messageType = messageType,
+                transactionId = transactionId,
+                from = from,
+                contentLocation = contentLocation,
+                sizeBytes = sizeBytes,
+                subscriptionId = subscriptionId,
+                timestampMs = System.currentTimeMillis(),
+                rawHex = rawHex.uppercase()
+            )
+            val next = (listOf(item) + _mmsEvents.value).take(MAX_INCOMING_RECORDS)
+            _mmsEvents.value = next
+            DeliveryLabPersistence.saveMmsEvents(next)
+        }
     }
 
     internal fun restoreSmsDelivers(items: List<CapturedSmsDeliver>) {
-        _smsDelivers.value = items
+        synchronized(lock) {
+            _smsDelivers.value = items.take(MAX_INCOMING_RECORDS)
+        }
     }
-    
+
     internal fun restoreMmsEvents(items: List<CapturedMmsEvent>) {
-        _mmsEvents.value = items
+        synchronized(lock) {
+            _mmsEvents.value = items.take(MAX_INCOMING_RECORDS)
+        }
     }
 
     fun clearSmsDelivers() {
-        _smsDelivers.value = emptyList()
-        DeliveryLabPersistence.saveSmsDelivers(_smsDelivers.value)
+        synchronized(lock) {
+            _smsDelivers.value = emptyList()
+            DeliveryLabPersistence.saveSmsDelivers(emptyList())
+        }
     }
 
     fun clearMmsEvents() {
-        _mmsEvents.value = emptyList()
-        DeliveryLabPersistence.saveMmsEvents(_mmsEvents.value)
+        synchronized(lock) {
+            _mmsEvents.value = emptyList()
+            DeliveryLabPersistence.saveMmsEvents(emptyList())
+        }
     }
 }
