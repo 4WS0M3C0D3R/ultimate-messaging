@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -83,7 +84,21 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
     var replyPath by remember { mutableStateOf(false) }
     var useBinaryApi by remember { mutableStateOf(false) }
     var isMultipart by remember { mutableStateOf(false) }
+
+    // MMS & WSP builder controls
+    var mmsKind by remember { mutableStateOf(MmsMessageKind.NOTIFICATION_IND) }
+    var mmsTransactionId by remember { mutableStateOf("1234") }
+    var mmsVersionHex by remember { mutableStateOf("93") }
+    var mmsCancelId by remember { mutableStateOf("") }
+    var includeCustomCancelTag by remember { mutableStateOf(false) }
+    var mmsContentLocation by remember { mutableStateOf("") }
+    var mmsFrom by remember { mutableStateOf("") }
+    var wrapInWspPush by remember { mutableStateOf(true) }
+    var wspTidHex by remember { mutableStateOf("01") }
+    var wspContentTypeHex by remember { mutableStateOf("B4") }
+
     var showAdvanced by remember { mutableStateOf(true) }
+    var showMmsWspBuilder by remember { mutableStateOf(true) }
     var lastStatus by remember { mutableStateOf("") }
 
     val currentRequest = SpecialSmsRequest(
@@ -95,8 +110,8 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
         rawHexPayload = rawHexPayload,
         destPort = destPortText.toIntOrNull(),
         srcPort = srcPortText.toIntOrNull(),
-        pid = pidHex.toIntOrNull(16) ?: selectedType.defaultPid,
-        dcs = dcsHex.toIntOrNull(16) ?: selectedType.defaultDcs,
+        pid = SpecialSmsDispatcher.parseHexByte(pidHex, selectedType.defaultPid),
+        dcs = SpecialSmsDispatcher.parseHexByte(dcsHex, selectedType.defaultDcs),
         encoding = encoding,
         validityPeriod = validity,
         requestStatusReport = requestStatusReport,
@@ -104,11 +119,27 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
         replyPath = replyPath,
         udhHex = udhHex,
         useBinaryDataApi = useBinaryApi,
-        isMultipart = isMultipart
+        isMultipart = isMultipart,
+        wrapInWspPush = wrapInWspPush,
+        wspTransactionId = SpecialSmsDispatcher.parseHexByte(wspTidHex, 0x01),
+        wspContentTypeCode = SpecialSmsDispatcher.parseHexByte(wspContentTypeHex, 0xB4),
+        mmsKind = mmsKind,
+        mmsTransactionId = mmsTransactionId,
+        mmsVersionByte = SpecialSmsDispatcher.parseHexByte(mmsVersionHex, 0x93),
+        mmsCancelId = mmsCancelId,
+        includeCustomCancelTag = includeCustomCancelTag,
+        mmsContentLocation = mmsContentLocation,
+        mmsFrom = mmsFrom
     )
 
+    val payloadHex = remember(currentRequest) {
+        SpecialSmsDispatcher.bytesToHex(SpecialSmsDispatcher.buildBinaryPayload(currentRequest))
+    }
     val pduPreview = remember(currentRequest) {
         SpecialSmsDispatcher.buildPduPreview(currentRequest)
+    }
+    val diagnostics = remember(currentRequest) {
+        SpecialSmsDispatcher.buildDiagnostics(currentRequest)
     }
 
     Column(
@@ -126,7 +157,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             Column {
                 Text("Special SMS", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "All 3GPP TS 23.040 & SmsManager inputs",
+                    "3GPP TS 23.040, WSP/MMS builder & SmsManager diagnostics",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -135,6 +166,54 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                 IconButton(onClick = { SpecialSmsDispatcher.clearHistory() }) {
                     Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear history")
                 }
+            }
+        }
+
+        // Quick probe presets
+        Text("Quick Presets", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(onClick = {
+                selectedType = SpecialSmsType.MMS_NOTIFICATION_IND
+                mmsKind = MmsMessageKind.NOTIFICATION_IND
+                mmsTransactionId = "TX-${(1000..9999).random()}"
+                mmsVersionHex = "93"
+                mmsCancelId = ""
+                includeCustomCancelTag = false
+                wrapInWspPush = true
+                useBinaryApi = true
+                destPortText = "2948"
+                pidHex = "%02X".format(selectedType.defaultPid)
+                dcsHex = "%02X".format(selectedType.defaultDcs)
+            }) {
+                Text("Standard MMSN")
+            }
+            OutlinedButton(onClick = {
+                val preset = currentRequest.asHushSmsPingPreset()
+                selectedType = preset.type
+                mmsKind = preset.mmsKind
+                mmsTransactionId = preset.mmsTransactionId
+                mmsVersionHex = "%02X".format(preset.mmsVersionByte)
+                mmsCancelId = preset.mmsCancelId
+                includeCustomCancelTag = preset.includeCustomCancelTag
+                mmsContentLocation = ""
+                useBinaryApi = true
+                destPortText = "2948"
+                pidHex = "%02X".format(selectedType.defaultPid)
+                dcsHex = "%02X".format(selectedType.defaultDcs)
+            }) {
+                Text("HushSMS Ping Probe")
+            }
+            OutlinedButton(onClick = {
+                selectedType = SpecialSmsType.LAB_LOOPBACK_MMS
+                useBinaryApi = false
+                destPortText = ""
+            }) {
+                Text("Lab Loopback")
             }
         }
 
@@ -154,7 +233,16 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                         pidHex = "%02X".format(t.defaultPid)
                         dcsHex = "%02X".format(t.defaultDcs)
                         destPortText = t.defaultPort?.toString().orEmpty()
-                        useBinaryApi = (t == SpecialSmsType.PORT_16BIT_DATA || t == SpecialSmsType.WAP_PUSH)
+                        useBinaryApi = (
+                            t == SpecialSmsType.PORT_16BIT_DATA ||
+                                t.category == SpecialTransportCategory.WAP_PUSH ||
+                                t.category == SpecialTransportCategory.MMS_PROBES
+                            )
+                        if (t == SpecialSmsType.HUSHSMS_MMS_PING) {
+                            mmsKind = MmsMessageKind.PING_SYNTHETIC
+                            includeCustomCancelTag = true
+                            if (mmsCancelId.isBlank()) mmsCancelId = "1234"
+                        }
                     },
                     label = { Text(t.label) }
                 )
@@ -163,7 +251,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
         Text(
             selectedType.description,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary
+            color = if (selectedType.isSyntheticProbe) Color(0xFFFFCA28) else MaterialTheme.colorScheme.primary
         )
 
         // Core addressing
@@ -206,11 +294,113 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
         OutlinedTextField(
             value = rawHexPayload,
             onValueChange = { rawHexPayload = it },
-            label = { Text("Raw Hex Payload (optional, overrides body for binary)") },
-            placeholder = { Text("48656C6C6F") },
+            label = { Text("Raw Hex Payload (optional override)") },
+            placeholder = { Text("8C829831323334008D93") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+
+        // MMS & WSP Builder Section
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showMmsWspBuilder = !showMmsWspBuilder }
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "MMS Header & WSP Push Builder ${if (showMmsWspBuilder) "▲" else "▼"}",
+                style = MaterialTheme.typography.labelLarge,
+                color = Color(0xFFFFCA28)
+            )
+        }
+
+        AnimatedVisibility(visible = showMmsWspBuilder) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("MMS Message Type (0x8C)", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MmsMessageKind.entries.forEach { kind ->
+                        FilterChip(
+                            selected = mmsKind == kind,
+                            onClick = { mmsKind = kind },
+                            label = { Text(kind.label) }
+                        )
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = mmsTransactionId,
+                        onValueChange = { mmsTransactionId = it },
+                        label = { Text("Transaction-Id (0x98)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    OutlinedTextField(
+                        value = mmsVersionHex,
+                        onValueChange = { mmsVersionHex = it.take(2) },
+                        label = { Text("Ver (0x8D)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = mmsCancelId,
+                        onValueChange = { mmsCancelId = it },
+                        label = { Text("Custom Cancel-Id (0xBE)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = mmsContentLocation,
+                        onValueChange = { mmsContentLocation = it },
+                        label = { Text("Content-Location (0x83)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = mmsFrom,
+                    onValueChange = { mmsFrom = it },
+                    label = { Text("From (lab loopback metadata)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = wspTidHex,
+                        onValueChange = { wspTidHex = it.take(2) },
+                        label = { Text("WSP TID") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = wspContentTypeHex,
+                        onValueChange = { wspContentTypeHex = it.take(2) },
+                        label = { Text("WSP Type") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                ToggleRow("Include Non-Standard 0xBE Tag", includeCustomCancelTag) {
+                    includeCustomCancelTag = it
+                }
+                ToggleRow("Wrap in WSP Push Header (0x06)", wrapInWspPush) {
+                    wrapInWspPush = it
+                }
+            }
+        }
 
         // Collapsible Advanced 3GPP Controls
         Row(
@@ -311,6 +501,35 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        // Diagnostics Banner
+        if (diagnostics.isNotEmpty()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFFFFCA28).copy(alpha = 0.6f), RoundedCornerShape(10.dp)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2410))
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = Color(0xFFFFCA28)
+                        )
+                        Text(
+                            "Diagnostics (${diagnostics.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFFFCA28),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    diagnostics.forEach { msg ->
+                        Text("• $msg", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFE082))
+                    }
+                }
+            }
+        }
+
         // PDU Preview Card
         Card(
             modifier = Modifier
@@ -318,15 +537,15 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                 .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
         ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("PDU Header Preview", style = MaterialTheme.typography.labelMedium, color = Color(0xFF00E5FF))
-                    IconButton(onClick = { copyToClip(context, "PDU Preview", pduPreview) }) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy PDU Preview")
+                    Text("PDU Header & Payload Preview", style = MaterialTheme.typography.labelMedium, color = Color(0xFF00E5FF))
+                    IconButton(onClick = { copyToClip(context, "Payload Hex", payloadHex) }) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Payload Hex")
                     }
                 }
                 Text(
@@ -334,6 +553,14 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall
                 )
+                if (payloadHex.isNotBlank()) {
+                    Text(
+                        "HEX (${payloadHex.length / 2}B): $payloadHex",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -350,7 +577,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                 Icon(Icons.Outlined.Send, contentDescription = null)
                 Text("  Dispatch Special SMS")
             }
-            OutlinedButton(onClick = { copyToClip(context, "PDU Preview", pduPreview) }) {
+            OutlinedButton(onClick = { copyToClip(context, "Payload Hex", payloadHex) }) {
                 Text("Copy Hex")
             }
         }
@@ -359,7 +586,11 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             Text(
                 lastStatus,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (lastStatus.startsWith("SENT")) Color(0xFF00E676) else Color(0xFFFF5252),
+                color = if (lastStatus.startsWith("SENT") || lastStatus.startsWith("INJECTED")) {
+                    Color(0xFF00E676)
+                } else {
+                    Color(0xFFFF5252)
+                },
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -374,9 +605,47 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${entry.typeLabel} → ${entry.destination}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "${entry.typeLabel} → ${entry.destination}",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                entry.callbackStatus,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (entry.callbackStatus.startsWith("DELIVERED") || entry.callbackStatus == "SENT_OK") {
+                                    Color(0xFF00E676)
+                                } else {
+                                    Color(0xFFFFCA28)
+                                }
+                            )
+                        }
                         Text(entry.summary, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFCA28))
+                        entry.warnings.forEach { w ->
+                            Text("⚠ $w", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFE082))
+                        }
                         Text(entry.pduPreviewHex, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                        if (entry.payloadHex.isNotBlank()) {
+                            Text(
+                                "PAYLOAD: ${entry.payloadHex}",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        entry.deliveryPduHex?.let { rxHex ->
+                            Text(
+                                "DELIVERY PDU: $rxHex",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF00E5FF)
+                            )
+                        }
                     }
                 }
             }

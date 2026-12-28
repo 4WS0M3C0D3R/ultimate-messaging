@@ -29,9 +29,15 @@ object SpecialSmsDispatcher {
     private val _history = MutableStateFlow<List<SpecialSmsLogEntry>>(emptyList())
     val history: StateFlow<List<SpecialSmsLogEntry>> = _history.asStateFlow()
 
+    fun normalizeHex(hex: String): String =
+        hex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+
+    fun hasOddNibbles(hex: String): Boolean =
+        normalizeHex(hex).length % 2 != 0
+
     fun hexToBytes(hex: String): ByteArray {
-        val clean = hex.replace(Regex("[^0-9A-Fa-f]"), "")
-        if (clean.isEmpty() || clean.length % 2 != 0) return ByteArray(0)
+        val clean = normalizeHex(hex)
+        if (clean.length < 2 || clean.length % 2 != 0) return ByteArray(0)
         return ByteArray(clean.length / 2) { i ->
             clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
@@ -41,51 +47,50 @@ object SpecialSmsDispatcher {
         bytes.joinToString("") { "%02X".format(it) }
 
     fun parseHexByte(input: String, fallback: Int): Int {
-        val clean = input.replace(Regex("[^0-9A-Fa-f]"), "")
+        val clean = normalizeHex(input)
         if (clean.isEmpty()) return fallback
         return clean.takeLast(2).toIntOrNull(16) ?: fallback
     }
 
     /**
-     * Builds synthetic/OMA-style MMS header bytes for decoder & probe testing.
-     * Note: HushSMS Ping uses 8C969831323334008D93BE3132333400.
+     * Data-driven MMS header encoder. Avoids hardcoded raw blobs by assembling
+     * ordered header fields from the request configuration.
      */
     fun buildMmsHeaderBytes(req: SpecialSmsRequest): ByteArray {
-        val txId = req.mmsTransactionId.toByteArray(Charsets.UTF_8)
-        val cancelId = req.mmsCancelId.toByteArray(Charsets.UTF_8)
-        val loc = req.mmsContentLocation.toByteArray(Charsets.UTF_8)
+        val fields = buildList<MmsHeaderField> {
+            add(MmsHeaderField.Octet(0x8C, req.mmsKind.code))
+            if (req.mmsTransactionId.isNotBlank()) {
+                add(MmsHeaderField.NulString(0x98, req.mmsTransactionId))
+            }
+            add(MmsHeaderField.Octet(0x8D, req.mmsVersionByte))
+            if (req.includeCustomCancelTag && req.mmsCancelId.isNotBlank()) {
+                add(MmsHeaderField.NulString(0xBE, req.mmsCancelId))
+            }
+            if (req.mmsContentLocation.isNotBlank()) {
+                add(MmsHeaderField.NulString(0x83, req.mmsContentLocation))
+            }
+        }
 
         return buildList<Byte> {
-            add(0x8C.toByte())
-            add(req.mmsKind.code.toByte())
-
-            add(0x98.toByte())
-            txId.forEach { add(it) }
-            add(0x00)
-
-            add(0x8D.toByte())
-            add((req.mmsVersionByte and 0xFF).toByte())
-
-            if (req.mmsCancelId.isNotBlank()) {
-                add(0xBE.toByte())
-                cancelId.forEach { add(it) }
-                add(0x00)
-            }
-
-            if (req.mmsContentLocation.isNotBlank()) {
-                add(0x83.toByte())
-                loc.forEach { add(it) }
-                add(0x00)
+            fields.forEach { field ->
+                add(field.tag.toByte())
+                when (field) {
+                    is MmsHeaderField.Octet -> add((field.value and 0xFF).toByte())
+                    is MmsHeaderField.NulString -> {
+                        field.value.toByteArray(Charsets.UTF_8).forEach { add(it) }
+                        add(0x00)
+                    }
+                }
             }
         }.toByteArray()
     }
 
-    /**
-     * Wraps a payload in a minimal connectionless WSP Push header:
-     * [TID] [0x06 Push PDU] [HeadersLen] [Content-Type: application/vnd.wap.mms-message (0xB4)]
-     */
-    fun wrapWspPush(tid: Int, payload: ByteArray, contentTypeCode: Int = 0xB4): ByteArray {
-        val headers = byteArrayOf(contentTypeCode.toByte())
+    fun wrapWspPush(
+        tid: Int,
+        payload: ByteArray,
+        contentTypeCode: Int = 0xB4
+    ): ByteArray {
+        val headers = byteArrayOf((contentTypeCode and 0xFF).toByte())
         val out = ByteArray(1 + 1 + 1 + headers.size + payload.size)
         out[0] = (tid and 0xFF).toByte()
         out[1] = 0x06
@@ -96,41 +101,67 @@ object SpecialSmsDispatcher {
     }
 
     fun buildBinaryPayload(req: SpecialSmsRequest): ByteArray {
+        val effectiveReq = if (req.type == SpecialSmsType.HUSHSMS_MMS_PING && req.rawHexPayload.isBlank()) {
+            req.asHushSmsPingPreset()
+        } else {
+            req
+        }
+
         val base = when {
-            req.rawHexPayload.isNotBlank() -> hexToBytes(req.rawHexPayload)
-            req.type == SpecialSmsType.HUSHSMS_MMS_PING ->
-                hexToBytes("8C969831323334008D93BE3132333400")
-            req.type in setOf(
+            effectiveReq.rawHexPayload.isNotBlank() -> hexToBytes(effectiveReq.rawHexPayload)
+            effectiveReq.type in setOf(
+                SpecialSmsType.HUSHSMS_MMS_PING,
                 SpecialSmsType.MMS_NOTIFICATION_IND,
                 SpecialSmsType.MMS_DELIVERY_IND,
                 SpecialSmsType.MMS_READ_ORIG_IND,
                 SpecialSmsType.MMS_SEND_REQ_HDR,
                 SpecialSmsType.LAB_LOOPBACK_MMS
-            ) -> buildMmsHeaderBytes(req)
-            req.type == SpecialSmsType.WAP_PUSH_SI -> {
-                val xml = "<si><indication href=\"${req.mmsContentLocation.ifBlank { "https://example.invalid" }}\">${req.body.ifBlank { "SI" }}</indication></si>"
-                xml.toByteArray(Charsets.UTF_8)
+            ) -> buildMmsHeaderBytes(effectiveReq)
+            effectiveReq.type == SpecialSmsType.WAP_PUSH_SI -> {
+                val href = effectiveReq.mmsContentLocation.ifBlank { "https://example.invalid" }
+                val label = effectiveReq.body.ifBlank { "SI" }
+                "<si><indication href=\"$href\">$label</indication></si>".toByteArray(Charsets.UTF_8)
             }
-            req.type == SpecialSmsType.WAP_PUSH_SL -> {
-                val xml = "<sl href=\"${req.mmsContentLocation.ifBlank { "https://example.invalid" }}\"/>"
-                xml.toByteArray(Charsets.UTF_8)
+            effectiveReq.type == SpecialSmsType.WAP_PUSH_SL -> {
+                val href = effectiveReq.mmsContentLocation.ifBlank { "https://example.invalid" }
+                "<sl href=\"$href\"/>".toByteArray(Charsets.UTF_8)
             }
-            else -> req.body.toByteArray(Charsets.UTF_8)
+            else -> effectiveReq.body.toByteArray(Charsets.UTF_8)
         }
 
-        val withUdh = if (req.udhHex.isNotBlank()) {
-            val udh = hexToBytes(req.udhHex)
-            udh + base
+        val withUdh = if (effectiveReq.udhHex.isNotBlank()) {
+            hexToBytes(effectiveReq.udhHex) + base
         } else {
             base
         }
 
-        val isWspCategory = req.type.category == SpecialTransportCategory.WAP_PUSH ||
-            req.type.category == SpecialTransportCategory.MMS_PROBES
-        return if (isWspCategory && req.wrapInWspPush && req.type != SpecialSmsType.LAB_LOOPBACK_MMS) {
-            wrapWspPush(req.wspTransactionId, withUdh)
+        val isWspCategory = effectiveReq.type.category == SpecialTransportCategory.WAP_PUSH ||
+            effectiveReq.type.category == SpecialTransportCategory.MMS_PROBES
+        return if (isWspCategory && effectiveReq.wrapInWspPush && effectiveReq.type != SpecialSmsType.LAB_LOOPBACK_MMS) {
+            wrapWspPush(effectiveReq.wspTransactionId, withUdh, effectiveReq.wspContentTypeCode)
         } else {
             withUdh
+        }
+    }
+
+    fun buildDiagnostics(req: SpecialSmsRequest): List<String> = buildList {
+        if (req.destination.isBlank() && req.type != SpecialSmsType.LAB_LOOPBACK_MMS) {
+            add("Destination number is required for radio dispatch.")
+        }
+        if (req.rawHexPayload.isNotBlank() && hasOddNibbles(req.rawHexPayload)) {
+            add("Raw hex payload has an odd number of nibbles; trailing nibble ignored.")
+        }
+        if (req.udhHex.isNotBlank() && hasOddNibbles(req.udhHex)) {
+            add("UDH hex has an odd number of nibbles; trailing nibble ignored.")
+        }
+        if (!req.mmsKind.isStandard && req.type.category == SpecialTransportCategory.MMS_PROBES) {
+            add("MMS message type 0x%02X is non-standard; real MMSCs may reject it.".format(req.mmsKind.code))
+        }
+        if (req.includeCustomCancelTag) {
+            add("Tag 0xBE is a custom/non-standard extension, not OMA MMS 1.3.")
+        }
+        if (req.type == SpecialSmsType.SILENT_TYPE_0 && req.requestStatusReport) {
+            add("Carrier support for Type 0 (PID 0x40) delivery receipts varies by SMSC.")
         }
     }
 
@@ -155,11 +186,18 @@ object SpecialSmsDispatcher {
             "DATA=${bytesToHex(payloadBytes).take(96)}"
     }
 
-    fun updateCallbackStatus(requestId: Long, status: String) {
+    fun updateCallbackStatus(requestId: Long, status: String, deliveryPduHex: String? = null) {
         if (requestId <= 0L) return
         _history.update { list ->
             list.map { entry ->
-                if (entry.id == requestId) entry.copy(callbackStatus = status) else entry
+                if (entry.id == requestId) {
+                    entry.copy(
+                        callbackStatus = status,
+                        deliveryPduHex = deliveryPduHex ?: entry.deliveryPduHex
+                    )
+                } else {
+                    entry
+                }
             }
         }
     }
@@ -170,10 +208,11 @@ object SpecialSmsDispatcher {
         val preview = buildPduPreview(req)
         val payloadBytes = buildBinaryPayload(req)
         val payloadHex = bytesToHex(payloadBytes)
+        val warnings = buildDiagnostics(req)
 
         if (req.type == SpecialSmsType.LAB_LOOPBACK_MMS) {
             val rawMmsHex = if (req.rawHexPayload.isNotBlank()) {
-                req.rawHexPayload.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+                normalizeHex(req.rawHexPayload)
             } else {
                 bytesToHex(buildMmsHeaderBytes(req))
             }
@@ -186,7 +225,7 @@ object SpecialSmsDispatcher {
                 subscriptionId = req.subscriptionId,
                 rawHex = rawMmsHex
             )
-            log(requestId, req, "Injected into IncomingCaptureStore (local lab)", preview, "INJECTED")
+            log(requestId, req, "Injected into IncomingCaptureStore (local lab)", preview, payloadHex, warnings, "INJECTED")
             return "INJECTED MMS (${rawMmsHex.length / 2}B)"
         }
 
@@ -212,8 +251,7 @@ object SpecialSmsDispatcher {
                 }
             }
 
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
             val sentIntent = PendingIntent.getBroadcast(
                 context,
@@ -276,15 +314,15 @@ object SpecialSmsDispatcher {
                 destination = dest,
                 messageBody = req.body.ifBlank { "${req.type.label} [${payloadBytes.size}B]" }
             )
-            log(requestId, req, "Dispatched via SmsManager", preview, "SENT_PENDING")
+            log(requestId, req, "Dispatched via SmsManager", preview, payloadHex, warnings, "SENT_PENDING")
             "SENT OK (${req.type.label})"
         } catch (e: SecurityException) {
             val msg = "PERMISSION DENIED: ${e.message ?: "SEND_SMS required"}"
-            log(requestId, req, msg, preview, "PERM_DENIED")
+            log(requestId, req, msg, preview, payloadHex, warnings, "PERM_DENIED")
             msg
         } catch (e: Exception) {
             val msg = "FAILED: ${e.message ?: e.javaClass.simpleName}"
-            log(requestId, req, msg, preview, "FAILED")
+            log(requestId, req, msg, preview, payloadHex, warnings, "FAILED")
             msg
         }
     }
@@ -294,6 +332,8 @@ object SpecialSmsDispatcher {
         req: SpecialSmsRequest,
         summary: String,
         preview: String,
+        payloadHex: String,
+        warnings: List<String>,
         callbackStatus: String
     ) {
         val entry = SpecialSmsLogEntry(
@@ -303,6 +343,8 @@ object SpecialSmsDispatcher {
             destination = req.destination,
             summary = summary,
             pduPreviewHex = preview,
+            payloadHex = payloadHex,
+            warnings = warnings,
             callbackStatus = callbackStatus
         )
         _history.update { listOf(entry) + it.take(49) }

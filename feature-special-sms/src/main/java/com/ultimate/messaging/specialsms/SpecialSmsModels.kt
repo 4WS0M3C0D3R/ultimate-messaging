@@ -14,53 +14,62 @@ enum class SpecialSmsType(
     val defaultPid: Int,
     val defaultDcs: Int,
     val defaultPort: Int?,
+    val isSyntheticProbe: Boolean = false,
     val description: String
 ) {
     // SMS Classes & PIDs (3GPP TS 23.040)
-    FLASH_CLASS_0("Flash (Class 0)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x10, null, "Immediate popup on screen, not saved to inbox."),
-    CLASS_1_ME("Class 1 (ME)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x11, null, "Stored in Mobile Equipment memory."),
-    CLASS_2_SIM("Class 2 (SIM)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x12, null, "Stored on SIM/USIM card."),
-    CLASS_3_TE("Class 3 (TE)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x13, null, "Forwarded to Terminal Equipment."),
-    SILENT_TYPE_0("Silent (Type 0)", SpecialTransportCategory.SMS_CLASS_PID, 0x40, 0x00, null, "Network ping: no UI, no notification, ACK only."),
-    REPLACE_TYPE_1("Replace Type 1", SpecialTransportCategory.SMS_CLASS_PID, 0x41, 0x00, null, "Replaces previous SMS with PID 0x41."),
-    REPLACE_TYPE_2("Replace Type 2", SpecialTransportCategory.SMS_CLASS_PID, 0x42, 0x00, null, "Replaces previous SMS with PID 0x42."),
-    REPLACE_TYPE_3("Replace Type 3", SpecialTransportCategory.SMS_CLASS_PID, 0x43, 0x00, null, "Replaces previous SMS with PID 0x43."),
-    REPLACE_TYPE_4("Replace Type 4", SpecialTransportCategory.SMS_CLASS_PID, 0x44, 0x00, null, "Replaces previous SMS with PID 0x44."),
-    REPLACE_TYPE_5("Replace Type 5", SpecialTransportCategory.SMS_CLASS_PID, 0x45, 0x00, null, "Replaces previous SMS with PID 0x45."),
-    REPLACE_TYPE_6("Replace Type 6", SpecialTransportCategory.SMS_CLASS_PID, 0x46, 0x00, null, "Replaces previous SMS with PID 0x46."),
-    REPLACE_TYPE_7("Replace Type 7", SpecialTransportCategory.SMS_CLASS_PID, 0x47, 0x00, null, "Replaces previous SMS with PID 0x47."),
-    RETURN_CALL("Return Call (PID 0x5F)", SpecialTransportCategory.SMS_CLASS_PID, 0x5F, 0x00, null, "Return call message indicator."),
-    ME_DE团_SIM("ME Data Download", SpecialTransportCategory.SMS_CLASS_PID, 0x7D, 0xF6, null, "ME data download target."),
-    SIM_DATA_DOWNLOAD("SIM Data Download", SpecialTransportCategory.SMS_CLASS_PID, 0x7F, 0xF6, null, "USIM data download envelope."),
+    FLASH_CLASS_0("Flash (Class 0)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x10, null, description = "Immediate popup on screen, not saved to inbox."),
+    CLASS_1_ME("Class 1 (ME)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x11, null, description = "Stored in Mobile Equipment memory."),
+    CLASS_2_SIM("Class 2 (SIM)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x12, null, description = "Stored on SIM/USIM card."),
+    CLASS_3_TE("Class 3 (TE)", SpecialTransportCategory.SMS_CLASS_PID, 0x00, 0x13, null, description = "Forwarded to Terminal Equipment."),
+    SILENT_TYPE_0("Silent (Type 0)", SpecialTransportCategory.SMS_CLASS_PID, 0x40, 0x00, null, description = "Network ping: no UI, no notification, ACK only."),
+    REPLACE_TYPE_1("Replace Type 1", SpecialTransportCategory.SMS_CLASS_PID, 0x41, 0x00, null, description = "Replaces previous SMS with PID 0x41."),
+    REPLACE_TYPE_2("Replace Type 2", SpecialTransportCategory.SMS_CLASS_PID, 0x42, 0x00, null, description = "Replaces previous SMS with PID 0x42."),
+    REPLACE_TYPE_3("Replace Type 3", SpecialTransportCategory.SMS_CLASS_PID, 0x43, 0x00, null, description = "Replaces previous SMS with PID 0x43."),
+    REPLACE_TYPE_4("Replace Type 4", SpecialTransportCategory.SMS_CLASS_PID, 0x44, 0x00, null, description = "Replaces previous SMS with PID 0x44."),
+    REPLACE_TYPE_5("Replace Type 5", SpecialTransportCategory.SMS_CLASS_PID, 0x45, 0x00, null, description = "Replaces previous SMS with PID 0x45."),
+    REPLACE_TYPE_6("Replace Type 6", SpecialTransportCategory.SMS_CLASS_PID, 0x46, 0x00, null, description = "Replaces previous SMS with PID 0x46."),
+    REPLACE_TYPE_7("Replace Type 7", SpecialTransportCategory.SMS_CLASS_PID, 0x47, 0x00, null, description = "Replaces previous SMS with PID 0x47."),
+    RETURN_CALL("Return Call (PID 0x5F)", SpecialTransportCategory.SMS_CLASS_PID, 0x5F, 0x00, null, description = "Return call message indicator."),
+    ME_DATA_DOWNLOAD("ME Data Download", SpecialTransportCategory.SMS_CLASS_PID, 0x7D, 0xF6, null, description = "ME data download target."),
+    SIM_DATA_DOWNLOAD("SIM Data Download", SpecialTransportCategory.SMS_CLASS_PID, 0x7F, 0xF6, null, description = "USIM data download envelope."),
 
     // Indicators, UDH & Ports
-    MWI_SET("MWI Set (Voicemail)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC0, null, "Sets Message Waiting Indicator (discard body)."),
-    MWI_CLEAR("MWI Clear", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC8, null, "Clears Message Waiting Indicator."),
-    MWI_FAX_SET("MWI Fax Set", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC1, null, "Sets Fax waiting indicator."),
-    MWI_EMAIL_SET("MWI Email Set", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC2, null, "Sets Email waiting indicator."),
-    CONCAT_8BIT("Concatenated (8-bit UDH)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x00, null, "Multipart 8-bit ref UDH (IEI 0x00)."),
-    CONCAT_16BIT("Concatenated (16-bit UDH)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x00, null, "Multipart 16-bit ref UDH (IEI 0x08)."),
-    PORT_16BIT_DATA("Binary Data (16-bit Port)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 2948, "8-bit binary payload sent to a destination port."),
-    VCARD_PUSH("vCard / vCal (Port 9204)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 9204, "WSP connectionless push port for PIM objects."),
-    OTA_PROVISIONING("OTA Provisioning (2948)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 2948, "OMA Client Provisioning / WAP Push port."),
+    MWI_SET("MWI Set (Voicemail)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC0, null, description = "Sets Message Waiting Indicator (discard body)."),
+    MWI_CLEAR("MWI Clear", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC8, null, description = "Clears Message Waiting Indicator."),
+    MWI_FAX_SET("MWI Fax Set", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC1, null, description = "Sets Fax waiting indicator."),
+    MWI_EMAIL_SET("MWI Email Set", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC2, null, description = "Sets Email waiting indicator."),
+    CONCAT_8BIT("Concatenated (8-bit UDH)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x00, null, description = "Multipart 8-bit ref UDH (IEI 0x00)."),
+    CONCAT_16BIT("Concatenated (16-bit UDH)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x00, null, description = "Multipart 16-bit ref UDH (IEI 0x08)."),
+    PORT_16BIT_DATA("Binary Data (16-bit Port)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 2948, description = "8-bit binary payload sent to a destination port."),
+    VCARD_PUSH("vCard / vCal (Port 9204)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 9204, description = "WSP connectionless push port for PIM objects."),
+    OTA_PROVISIONING("OTA Provisioning (2948)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 2948, description = "OMA Client Provisioning / WAP Push port."),
 
     // WAP Push & WSP
-    WAP_PUSH("WAP Push (Port 2948)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, "Connectionless WAP Push over SMS (port 2948)."),
-    WAP_PUSH_SI("WAP Push Service Ind", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, "WSP Push wrapper + Service Indication (SI) XML/WBXML probe."),
-    WAP_PUSH_SL("WAP Push Service Load", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, "WSP Push wrapper + Service Loading (SL) probe."),
-    WSP_CONN_ORIENTED("WSP Push (Port 9200)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 9200, "WAP WSP port 9200 binary probe."),
-    WSP_SECURE("WSP Secure (Port 9203)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 9203, "WAP WTLS/secure push port 9203 binary probe."),
+    WAP_PUSH("WAP Push (Port 2948)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, description = "Connectionless WAP Push over SMS (port 2948)."),
+    WAP_PUSH_SI("WAP Push Service Ind", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, description = "WSP Push wrapper + Service Indication (SI) XML/WBXML probe."),
+    WAP_PUSH_SL("WAP Push Service Load", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, description = "WSP Push wrapper + Service Loading (SL) probe."),
+    WSP_CONN_ORIENTED("WSP Push (Port 9200)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 9200, description = "WAP WSP port 9200 binary probe."),
+    WSP_SECURE("WSP Secure (Port 9203)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 9203, description = "WAP WTLS/secure push port 9203 binary probe."),
 
     // MMS & MMSC Probes
-    MMS_NOTIFICATION_IND("MMS M-Notification.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, "MMS notification header (0x8C 0x82) framing probe."),
-    MMS_DELIVERY_IND("MMS M-Delivery.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, "MMS delivery indication (0x8C 0x86) framing probe."),
-    MMS_READ_ORIG_IND("MMS M-Read-Orig.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, "MMS read report indication (0x8C 0x88) framing probe."),
-    MMS_SEND_REQ_HDR("MMS M-Send.req Header", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, "MMS send request header (0x8C 0x80) framing probe."),
-    HUSHSMS_MMS_PING("HushSMS MMS Ping Probe", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, "Synthetic 16B ping: 8C969831323334008D93BE3132333400."),
+    MMS_NOTIFICATION_IND("MMS M-Notification.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS notification header (0x8C 0x82) framing probe."),
+    MMS_DELIVERY_IND("MMS M-Delivery.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS delivery indication (0x8C 0x86) framing probe."),
+    MMS_READ_ORIG_IND("MMS M-Read-Orig.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS read report indication (0x8C 0x88) framing probe."),
+    MMS_SEND_REQ_HDR("MMS M-Send.req Header", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS send request header (0x8C 0x80) framing probe."),
+    HUSHSMS_MMS_PING(
+        "HushSMS MMS Ping Probe",
+        SpecialTransportCategory.MMS_PROBES,
+        0x00,
+        0x04,
+        2948,
+        isSyntheticProbe = true,
+        description = "Parameterized MMS-like ping fixture (non-standard 0x96 / 0xBE tags)."
+    ),
 
     // Lab / Synthetic & Custom
-    CUSTOM_RAW("Custom / Raw DCS+PID", SpecialTransportCategory.LAB_SYNTHETIC, 0x00, 0x00, null, "Full manual control over PID, DCS, UDH, ports, and encoding."),
-    LAB_LOOPBACK_MMS("Lab Inject MMS (No Radio)", SpecialTransportCategory.LAB_SYNTHETIC, 0x00, 0x04, null, "Injects MMS/WSP hex directly into IncomingCaptureStore for decoder testing.")
+    CUSTOM_RAW("Custom / Raw DCS+PID", SpecialTransportCategory.LAB_SYNTHETIC, 0x00, 0x00, null, description = "Full manual control over PID, DCS, UDH, ports, and encoding."),
+    LAB_LOOPBACK_MMS("Lab Inject MMS (No Radio)", SpecialTransportCategory.LAB_SYNTHETIC, 0x00, 0x04, null, description = "Injects MMS/WSP hex directly into IncomingCaptureStore for decoder testing.")
 }
 
 enum class SmsEncoding(val label: String, val dcsMask: Int) {
@@ -79,12 +88,19 @@ enum class ValidityPeriodPreset(val label: String, val vpByte: Int) {
     MAX("Maximum (63 Weeks)", 0xFF)
 }
 
-enum class MmsMessageKind(val code: Int, val label: String) {
-    PING_SYNTHETIC(0x96, "HushSMS Ping (0x96)"),
-    NOTIFICATION_IND(0x82, "M-Notification.ind (0x82)"),
-    DELIVERY_IND(0x86, "M-Delivery.ind (0x86)"),
-    READ_ORIG_IND(0x88, "M-Read-Orig.ind (0x88)"),
-    SEND_REQ(0x80, "M-Send.req (0x80)")
+enum class MmsMessageKind(val code: Int, val label: String, val isStandard: Boolean) {
+    NOTIFICATION_IND(0x82, "M-Notification.ind (0x82)", true),
+    DELIVERY_IND(0x86, "M-Delivery.ind (0x86)", true),
+    READ_ORIG_IND(0x88, "M-Read-Orig.ind (0x88)", true),
+    SEND_REQ(0x80, "M-Send.req (0x80)", true),
+    PING_SYNTHETIC(0x96, "HushSMS Ping (0x96, non-standard)", false)
+}
+
+sealed interface MmsHeaderField {
+    val tag: Int
+
+    data class Octet(override val tag: Int, val value: Int) : MmsHeaderField
+    data class NulString(override val tag: Int, val value: String) : MmsHeaderField
 }
 
 data class SpecialSmsRequest(
@@ -109,14 +125,27 @@ data class SpecialSmsRequest(
     // WAP / MMS builder fields
     val wrapInWspPush: Boolean = true,
     val wspTransactionId: Int = 0x01,
-    val mmsKind: MmsMessageKind = MmsMessageKind.PING_SYNTHETIC,
+    val wspContentTypeCode: Int = 0xB4,
+    val mmsKind: MmsMessageKind = MmsMessageKind.NOTIFICATION_IND,
     val mmsTransactionId: String = "1234",
     val mmsVersionByte: Int = 0x93,
-    val mmsCancelId: String = "1234",
+    val mmsCancelId: String = "",
+    val includeCustomCancelTag: Boolean = false,
     val mmsContentLocation: String = "",
     val mmsFrom: String = "",
     val dispatchResult: String = ""
-)
+) {
+    fun asHushSmsPingPreset(): SpecialSmsRequest = copy(
+        type = SpecialSmsType.HUSHSMS_MMS_PING,
+        mmsKind = MmsMessageKind.PING_SYNTHETIC,
+        mmsTransactionId = mmsTransactionId.ifBlank { "1234" },
+        mmsVersionByte = 0x93,
+        mmsCancelId = mmsCancelId.ifBlank { "1234" },
+        includeCustomCancelTag = true,
+        mmsContentLocation = "",
+        useBinaryDataApi = true
+    )
+}
 
 data class SpecialSmsLogEntry(
     val id: Long,
@@ -125,5 +154,8 @@ data class SpecialSmsLogEntry(
     val destination: String,
     val summary: String,
     val pduPreviewHex: String,
-    val callbackStatus: String = "PENDING"
+    val payloadHex: String = "",
+    val warnings: List<String> = emptyList(),
+    val callbackStatus: String = "PENDING",
+    val deliveryPduHex: String? = null
 )

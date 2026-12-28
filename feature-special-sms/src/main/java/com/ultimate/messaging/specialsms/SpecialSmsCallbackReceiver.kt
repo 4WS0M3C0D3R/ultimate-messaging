@@ -31,7 +31,7 @@ class SpecialSmsCallbackReceiver : BroadcastReceiver() {
             }
             SpecialSmsDispatcher.ACTION_SPECIAL_SMS_DELIVERED -> {
                 val status = if (resultCode == Activity.RESULT_OK) "DELIVERED" else "DELIV_ERR($resultCode)"
-                SpecialSmsDispatcher.updateCallbackStatus(reqId, status)
+                SpecialSmsDispatcher.updateCallbackStatus(reqId, status, deliveryPduHex = pduHex)
                 DeliveryReportStore.recordDeliveryCallback(
                     requestId = reqId,
                     destination = dest,
