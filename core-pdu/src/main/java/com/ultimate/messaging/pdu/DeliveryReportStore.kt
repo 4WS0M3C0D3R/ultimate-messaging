@@ -109,6 +109,55 @@ object DeliveryReportStore {
         }
     }
 
+    fun recordSentPending(
+        requestId: Long = System.currentTimeMillis(),
+        destination: String,
+        messageBody: String
+    ) {
+        recordPending(
+            destination = destination,
+            messageBody = messageBody,
+            id = requestId
+        )
+    }
+
+    fun recordSentResult(
+        requestId: Long = 0L,
+        destination: String = "",
+        resultCode: Int,
+        note: String = "",
+        errorCode: Int? = null
+    ) {
+        val statusToReport = errorCode ?: resultCode
+        recordProviderStatus(
+            destination = destination,
+            messageBody = note,
+            providerStatus = statusToReport
+        )
+    }
+
+    fun recordDeliveryCallback(
+        requestId: Long = 0L,
+        destination: String = "",
+        resultCode: Int = 0,
+        rawPduHex: String? = null,
+        note: String = ""
+    ) {
+        if (!rawPduHex.isNullOrBlank()) {
+            recordDeliveryPdu(
+                destination = destination,
+                messageBody = note,
+                rawPduHex = rawPduHex
+            )
+        } else {
+            recordProviderStatus(
+                destination = destination,
+                messageBody = note,
+                providerStatus = resultCode
+            )
+        }
+    }
+
     fun delete(id: Long) {
         synchronized(lock) {
             val next = _reports.value.filterNot { it.id == id }
