@@ -109,6 +109,14 @@ object DeliveryReportStore {
         }
     }
 
+    fun delete(id: Long) {
+        synchronized(lock) {
+            val next = _reports.value.filterNot { it.id == id }
+            _reports.value = next
+            DeliveryLabPersistence.saveReports(next)
+        }
+    }
+
     internal fun restore(items: List<DeliveryReportRecord>) {
         synchronized(lock) {
             _reports.value = items.take(MAX_DELIVERY_RECORDS)
@@ -119,14 +127,6 @@ object DeliveryReportStore {
         synchronized(lock) {
             _reports.value = emptyList()
             DeliveryLabPersistence.saveReports(emptyList())
-        }
-    }
-    
-    fun delete(id: Long) {
-        synchronized(lock) {
-            val next = _reports.value.filterNot { it.id == id }
-            _reports.value = next
-            DeliveryLabPersistence.saveReports(next)
         }
     }
 

@@ -43,7 +43,7 @@ object SmsDeliverDecoder {
             ((tpIdx + 1) * 2).coerceAtMost(hex.length),
             (oaEnd * 2).coerceAtMost(hex.length)
         )
-        val originator = decodeAddress(oaBytes, oaType)
+        val originator = decodeAddress(oaBytes, oaType, oaLen)
 
         val pidIdx = oaEnd
         val dcsIdx = pidIdx + 1
@@ -60,7 +60,8 @@ object SmsDeliverDecoder {
 
         val udlIdx = sctsEnd
         val udl = bytes.getOrNull(udlIdx)?.toInt()?.and(0xFF) ?: 0
-        val udHex = hex.substring(((udlIdx + 1) * 2).coerceAtMost(hex.length))
+        val udSlice = hex.substring((udlIdx * 2).coerceAtMost(hex.length))
+        val udPayloadBytes = (bytes.size - (udlIdx + 1)).coerceAtLeast(0)
 
         val slices = linkedMapOf(
             "SMSC" to smscSlice,
@@ -69,7 +70,7 @@ object SmsDeliverDecoder {
             "TP-PID" to hex.substring((pidIdx * 2).coerceAtMost(hex.length), ((pidIdx + 1) * 2).coerceAtMost(hex.length)),
             "TP-DCS" to hex.substring((dcsIdx * 2).coerceAtMost(hex.length), ((dcsIdx + 1) * 2).coerceAtMost(hex.length)),
             "TP-SCTS" to sctsSlice,
-            "TP-UDL/UD" to udHex
+            "TP-UDL/UD" to udSlice
         )
 
         val sections = listOf(
@@ -79,7 +80,7 @@ object SmsDeliverDecoder {
             PduSection("TP-PID", "0x%02X".format(pid), PduSectionColor.MAGENTA),
             PduSection("TP-DCS", "0x%02X".format(dcs), PduSectionColor.BLUE),
             PduSection("TP-SCTS", scts, PduSectionColor.CYAN),
-            PduSection("TP-UDL/UD", "UDL=$udl • ${udHex.length / 2}B${if (tpUdhi) " • UDH" else ""}", PduSectionColor.EMERALD)
+            PduSection("TP-UDL/UD", "UDL=$udl • ${udPayloadBytes}B${if (tpUdhi) " • UDH" else ""}", PduSectionColor.EMERALD)
         )
 
         return DecodedSmsDeliver(
@@ -92,10 +93,11 @@ object SmsDeliverDecoder {
         )
     }
 
-    private fun decodeAddress(bytes: List<Byte>, addrType: Int): String {
+    private fun decodeAddress(bytes: List<Byte>, addrType: Int, oaLenSemiOctets: Int): String {
         val ton = (addrType ushr 4) and 0x07
         if (ton == 5) {
-            return decodeGsm7Septets(bytes, bytes.size * 8 / 7)
+            val septetCount = (oaLenSemiOctets * 4) / 7
+            return decodeGsm7Septets(bytes, septetCount)
         }
         val sb = StringBuilder()
         if (ton == 1) sb.append("+")

@@ -85,6 +85,22 @@ object IncomingCaptureStore {
         }
     }
 
+    fun deleteSmsDeliver(id: Long) {
+        synchronized(lock) {
+            val next = _smsDelivers.value.filterNot { it.id == id }
+            _smsDelivers.value = next
+            DeliveryLabPersistence.saveSmsDelivers(next)
+        }
+    }
+
+    fun deleteMmsEvent(id: Long) {
+        synchronized(lock) {
+            val next = _mmsEvents.value.filterNot { it.id == id }
+            _mmsEvents.value = next
+            DeliveryLabPersistence.saveMmsEvents(next)
+        }
+    }
+
     internal fun restoreSmsDelivers(items: List<CapturedSmsDeliver>) {
         synchronized(lock) {
             _smsDelivers.value = items.take(MAX_INCOMING_RECORDS)
@@ -103,27 +119,11 @@ object IncomingCaptureStore {
             DeliveryLabPersistence.saveSmsDelivers(emptyList())
         }
     }
-    
+
     fun clearMmsEvents() {
         synchronized(lock) {
             _mmsEvents.value = emptyList()
             DeliveryLabPersistence.saveMmsEvents(emptyList())
-        }
-    }
-    
-    fun deleteSmsDeliver(id: Long) {
-        synchronized(lock) {
-            val next = _smsDelivers.value.filterNot { it.id == id }
-            _smsDelivers.value = next
-            DeliveryLabPersistence.saveSmsDelivers(next)
-        }
-    }
-    
-    fun deleteMmsEvent(id: Long) {
-        synchronized(lock) {
-            val next = _mmsEvents.value.filterNot { it.id == id }
-            _mmsEvents.value = next
-            DeliveryLabPersistence.saveMmsEvents(next)
         }
     }
 }

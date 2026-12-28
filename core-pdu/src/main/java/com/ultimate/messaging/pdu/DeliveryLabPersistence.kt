@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -16,6 +18,9 @@ object DeliveryLabPersistence {
     private const val MMS_FILE = "mms_events.json"
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val srMutex = Mutex()
+    private val smsMutex = Mutex()
+    private val mmsMutex = Mutex()
     private var appContext: Context? = null
 
     fun init(context: Context) {
@@ -27,61 +32,67 @@ object DeliveryLabPersistence {
     fun saveReports(list: List<DeliveryReportRecord>) {
         val snapshot = list.toList()
         ioScope.launch {
-            val file = file(SR_FILE) ?: return@launch
-            val arr = JSONArray()
-            snapshot.forEach { r ->
-                arr.put(JSONObject().apply {
-                    put("id", r.id)
-                    put("destination", r.destination)
-                    put("messageBody", r.messageBody)
-                    put("timestampMs", r.timestampMs)
-                    put("rawPduHex", r.rawPduHex ?: JSONObject.NULL)
-                    put("statusCode", r.statusCode ?: JSONObject.NULL)
-                    put("statusBadge", r.statusBadge)
-                })
+            srMutex.withLock {
+                val file = file(SR_FILE) ?: return@withLock
+                val arr = JSONArray()
+                snapshot.forEach { r ->
+                    arr.put(JSONObject().apply {
+                        put("id", r.id)
+                        put("destination", r.destination)
+                        put("messageBody", r.messageBody)
+                        put("timestampMs", r.timestampMs)
+                        put("rawPduHex", r.rawPduHex ?: JSONObject.NULL)
+                        put("statusCode", r.statusCode ?: JSONObject.NULL)
+                        put("statusBadge", r.statusBadge)
+                    })
+                }
+                writeAtomic(file, arr.toString())
             }
-            writeAtomic(file, arr.toString())
         }
     }
 
     fun saveSmsDelivers(list: List<CapturedSmsDeliver>) {
         val snapshot = list.toList()
         ioScope.launch {
-            val file = file(SMS_FILE) ?: return@launch
-            val arr = JSONArray()
-            snapshot.forEach { s ->
-                arr.put(JSONObject().apply {
-                    put("id", s.id)
-                    put("originator", s.originator)
-                    put("body", s.body)
-                    put("subscriptionId", s.subscriptionId)
-                    put("timestampMs", s.timestampMs)
-                    put("rawPduHex", s.rawPduHex)
-                })
+            smsMutex.withLock {
+                val file = file(SMS_FILE) ?: return@withLock
+                val arr = JSONArray()
+                snapshot.forEach { s ->
+                    arr.put(JSONObject().apply {
+                        put("id", s.id)
+                        put("originator", s.originator)
+                        put("body", s.body)
+                        put("subscriptionId", s.subscriptionId)
+                        put("timestampMs", s.timestampMs)
+                        put("rawPduHex", s.rawPduHex)
+                    })
+                }
+                writeAtomic(file, arr.toString())
             }
-            writeAtomic(file, arr.toString())
         }
     }
 
     fun saveMmsEvents(list: List<CapturedMmsEvent>) {
         val snapshot = list.toList()
         ioScope.launch {
-            val file = file(MMS_FILE) ?: return@launch
-            val arr = JSONArray()
-            snapshot.forEach { m ->
-                arr.put(JSONObject().apply {
-                    put("id", m.id)
-                    put("messageType", m.messageType)
-                    put("transactionId", m.transactionId)
-                    put("from", m.from)
-                    put("contentLocation", m.contentLocation)
-                    put("sizeBytes", m.sizeBytes)
-                    put("subscriptionId", m.subscriptionId)
-                    put("timestampMs", m.timestampMs)
-                    put("rawHex", m.rawHex)
-                })
+            mmsMutex.withLock {
+                val file = file(MMS_FILE) ?: return@withLock
+                val arr = JSONArray()
+                snapshot.forEach { m ->
+                    arr.put(JSONObject().apply {
+                        put("id", m.id)
+                        put("messageType", m.messageType)
+                        put("transactionId", m.transactionId)
+                        put("from", m.from)
+                        put("contentLocation", m.contentLocation)
+                        put("sizeBytes", m.sizeBytes)
+                        put("subscriptionId", m.subscriptionId)
+                        put("timestampMs", m.timestampMs)
+                        put("rawHex", m.rawHex)
+                    })
+                }
+                writeAtomic(file, arr.toString())
             }
-            writeAtomic(file, arr.toString())
         }
     }
 
