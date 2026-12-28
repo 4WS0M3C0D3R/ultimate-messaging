@@ -249,29 +249,28 @@ private fun textToPduHex(text: String): String {
 private fun buildColorCodedHex(rawHex: String): AnnotatedString {
     val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
     if (clean.isEmpty()) return AnnotatedString("NO_RAW_PDU")
+    val decoded = StatusReportDecoder.decodeHex(clean)
     val byteLen = clean.length / 2
     return buildAnnotatedString {
-        if (clean.length < 52) {
+        if (clean.length < 28) {
             withStyle(SpanStyle(color = Color(0xFFFFB300), fontWeight = FontWeight.Bold)) {
                 append("[SHORT:${byteLen}B] ")
             }
         }
-        fun appendSlice(start: Int, len: Int, color: Color) {
-            if (start >= clean.length || len <= 0) return
-            val end = (start + len).coerceAtMost(clean.length)
-            withStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold)) {
-                append(clean.substring(start, end))
+        var paintedLen = 0
+        decoded.sections.forEach { sec ->
+            val slice = decoded.rawSlices[sec.label].orEmpty()
+            if (slice.isNotEmpty()) {
+                withStyle(SpanStyle(color = sec.color.toComposeColor(), fontWeight = FontWeight.SemiBold)) {
+                    append(slice)
+                }
+                paintedLen += slice.length
             }
         }
-        appendSlice(0, 6, PduSectionColor.CYAN.toComposeColor())
-        appendSlice(6, 2, PduSectionColor.BLUE.toComposeColor())
-        appendSlice(8, 2, PduSectionColor.MAGENTA.toComposeColor())
-        appendSlice(10, 14, PduSectionColor.AMBER.toComposeColor())
-        appendSlice(24, 14, PduSectionColor.BLUE.toComposeColor())
-        appendSlice(38, 14, PduSectionColor.CYAN.toComposeColor())
-        if (clean.length > 52) {
-            appendSlice(52, clean.length - 54, PduSectionColor.MUTED.toComposeColor())
-            appendSlice((clean.length - 2).coerceAtLeast(52), 2, PduSectionColor.EMERALD.toComposeColor())
+        if (paintedLen < clean.length) {
+            withStyle(SpanStyle(color = PduSectionColor.MUTED.toComposeColor())) {
+                append(clean.substring(paintedLen))
+            }
         }
     }
 }
@@ -584,16 +583,17 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             buildString {
                                                 appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef} | PDU ${r.rawHex.length / 2}B | ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg")
                                                 if (entry.messageBody.isNotBlank()) {
-                                                    appendLine("SENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}")
+                                                    appendLine("SENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}")
                                                 }
                                                 r.sections.forEach {
-                                                    appendLine("${it.label}\t${PduFieldCatalog.sliceFor(it.label, r.rawHex)}\t${it.value}")
+                                                    val slice = r.rawSlices[it.label] ?: PduFieldCatalog.sliceFor(it.label, r.rawHex)
+                                                    appendLine("${it.label}\t$slice\t${it.value}")
                                                 }
                                                 append("RAW_PDU\t${r.rawHex}")
                                             }
                                         } else {
                                             val sentHex = textToPduHex(entry.messageBody)
-                                            "To: ${entry.destination}\nMETA\t${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg\nSENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}\nStatus: Pending PDU callback"
+                                            "To: ${entry.destination}\nMETA\t${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg\nSENT_TEXT\tUTF8:${sentHex}\t${entry.messageBody}\nStatus: Pending PDU callback"
                                         }
                                     }
                                     ExportFormat.JSON -> targetList.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") { entry ->
@@ -603,7 +603,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             val r = StatusReportDecoder.decodeHex(hex)
                                             val sentHex = textToPduHex(entry.messageBody)
                                             val fieldsJson = r.sections.joinToString(prefix = "[", postfix = "]") { sec ->
-                                                val slice = PduFieldCatalog.sliceFor(sec.label, r.rawHex)
+                                                val slice = r.rawSlices[sec.label] ?: PduFieldCatalog.sliceFor(sec.label, r.rawHex)
                                                 "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
                                             }
                                             "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"pduBytes\":${r.rawHex.length / 2},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
@@ -679,19 +679,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     selected = protocol == item,
                     onClick = { protocol = item },
                     label = { Text(item.label) }
-                )
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ExportFormat.entries.forEach { fmt ->
-                FilterChip(
-                    selected = exportFormat == fmt,
-                    onClick = { exportFormat = fmt },
-                    label = { Text(fmt.name) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color(0xFF00E5FF).copy(alpha = 0.2f)
-                    )
                 )
             }
         }
@@ -839,6 +826,19 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     }
                 }
 
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = exportFormat == fmt,
+                            onClick = { exportFormat = fmt },
+                            label = { Text(fmt.name) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFF00E5FF).copy(alpha = 0.2f)
+                            )
+                        )
+                    }
+                }
+
                 if (filteredReports.isEmpty()) {
                     Text(
                         "No delivery reports match the current filter. Send an SMS with Request Delivery Report enabled or tap Hex to decode a raw PDU.",
@@ -923,10 +923,12 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             )
                                         }
                                         decoded.sections.forEach { sec ->
+                                            val slice = decoded.rawSlices[sec.label]
+                                                ?: PduFieldCatalog.sliceFor(sec.label, decoded.rawHex)
                                             add(
                                                 PduRowData(
                                                     field = sec.label,
-                                                    pduSlice = PduFieldCatalog.sliceFor(sec.label, decoded.rawHex),
+                                                    pduSlice = slice,
                                                     decodedValue = sec.value,
                                                     colorTag = sec.color,
                                                     spec = PduFieldCatalog.specFor(sec.label, decoded.rawHex)
@@ -938,11 +940,9 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 val fullTableText = remember(rows, decoded, entry.messageBody, sentHex) {
                                     buildString {
                                         appendLine("Field\tPDU Slice\tDecoded\tStatus")
-                                        if (entry.messageBody.isNotBlank()) {
-                                            appendLine("SENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}\t${decoded.statusLabel}")
-                                        }
                                         rows.forEach {
-                                            appendLine("${it.field}\t${it.pduSlice}\t${it.decodedValue}\t${decoded.statusLabel}")
+                                            val exportSlice = if (it.field == "SENT_TEXT") "UTF8:$sentHex" else it.pduSlice
+                                            appendLine("${it.field}\t$exportSlice\t${it.decodedValue}\t${decoded.statusLabel}")
                                         }
                                         append("RAW_PDU\t${decoded.rawHex}\t${decoded.statusLabel}")
                                     }
@@ -989,14 +989,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
 
                                 AnimatedVisibility(visible = expanded) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        decoded.warnings.forEach { warn ->
-                                            Text(
-                                                warn,
-                                                color = Color(0xFFFFB300),
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1015,7 +1007,9 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             val rowKey = "$cardKey:r$rIdx"
                                             val isSmscField = row.field.contains("SMSC", ignoreCase = true)
                                             val smscDecoded = if (isSmscField) {
-                                                bestSmscDecode(row.pduSlice, row.decodedValue)
+                                                remember(row.pduSlice, row.decodedValue) {
+                                                    bestSmscDecode(row.pduSlice, row.decodedValue)
+                                                }
                                             } else null
                                             val smscExpanded = expandedSmscRows[rowKey] == true
                                             Row(
@@ -1162,14 +1156,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         }
                     }
                 }
-
-                FieldReferenceSection(
-                    title = "Status Report (SMS-STATUS-REPORT) PDU Fields",
-                    specs = PduFieldCatalog.statusReportSpecs,
-                    copiedKeys = copiedKeys,
-                    onCopy = ::triggerCopy,
-                    onInfo = { activeInfo = it }
-                )
             }
         }
     }

@@ -22,7 +22,8 @@ data class DecodedStatusReport(
     val statusCode: Int,
     val statusLabel: String,
     val sections: List<PduSection>,
-    val warnings: List<String> = emptyList()
+    val rawSlices: Map<String, String> = emptyMap(),
+    val byteRanges: Map<String, IntRange> = emptyMap()
 )
 
 object StatusReportDecoder {
@@ -38,104 +39,119 @@ object StatusReportDecoder {
                 sections = listOf(
                     PduSection("RAW_HEX", hex.ifBlank { "EMPTY" }, PduSectionColor.MUTED)
                 ),
-                warnings = listOf("PDU shorter than minimum 4 bytes (${bytes.size}B)")
+                rawSlices = mapOf("RAW_HEX" to hex),
+                byteRanges = if (bytes.isNotEmpty()) mapOf("RAW_HEX" to 0 until bytes.size) else emptyMap()
             )
         }
 
-        val warnings = mutableListOf<String>()
         val smscLen = bytes[0].toInt() and 0xFF
         val smscEnd = (1 + smscLen).coerceAtMost(bytes.size)
-        if (1 + smscLen > bytes.size) warnings += "SMSC truncated"
         val smscHex = hex.substring(0, (smscEnd * 2).coerceAtMost(hex.length))
 
         val tpIdx = smscEnd
         val firstOctet = bytes.getOrNull(tpIdx)?.toInt()?.and(0xFF) ?: 0
-        val mti = firstOctet and 0x03
-        val mms = (firstOctet and 0x04) != 0
-        val lp = (firstOctet and 0x08) != 0
-        val srq = (firstOctet and 0x20) != 0
-        val udhi = (firstOctet and 0x40) != 0
         val msgRef = bytes.getOrNull(tpIdx + 1)?.toInt()?.and(0xFF) ?: 0
 
+        // Address (TP-RA) starts at tpIdx + 2
         val addrLen = bytes.getOrNull(tpIdx + 2)?.toInt()?.and(0xFF) ?: 0
         val addrType = bytes.getOrNull(tpIdx + 3)?.toInt()?.and(0xFF) ?: 0
         val addrByteCount = (addrLen + 1) / 2
         val addrStart = (tpIdx + 4).coerceAtMost(bytes.size)
         val addrEnd = (addrStart + addrByteCount).coerceAtMost(bytes.size)
-        if (addrEnd < addrStart + addrByteCount) warnings += "TP-RA truncated"
         val addrBytes = if (addrEnd > addrStart) bytes.subList(addrStart, addrEnd) else emptyList()
         val address = decodeSemiOctetBcd(addrBytes, addrType)
 
+        // TP-SCTS (7 bytes) then TP-DT (7 bytes) then TP-ST (1 byte)
         val sctsStart = addrEnd
         val sctsEnd = (sctsStart + 7).coerceAtMost(bytes.size)
-        val scts = if (sctsEnd == sctsStart + 7) decodeTimestamp(bytes.subList(sctsStart, sctsEnd)) else "N/A"
+        val scts = if (sctsEnd > sctsStart) decodeTimestamp(bytes.subList(sctsStart, sctsEnd)) else "N/A"
 
         val dtStart = sctsEnd
         val dtEnd = (dtStart + 7).coerceAtMost(bytes.size)
-        val dt = if (dtEnd == dtStart + 7) decodeTimestamp(bytes.subList(dtStart, dtEnd)) else "N/A"
+        val dt = if (dtEnd > dtStart) decodeTimestamp(bytes.subList(dtStart, dtEnd)) else "N/A"
 
         val statusIdx = dtEnd
-        val statusByte = if (statusIdx < bytes.size) {
+        val hasStatusByte = statusIdx < bytes.size
+        val statusByte = if (hasStatusByte) {
             bytes[statusIdx].toInt() and 0xFF
         } else {
-            warnings += "TP-ST fell back to trailing byte"
             bytes.last().toInt() and 0xFF
         }
 
         val (statusLabel, statusColor) = classifyStatus(statusByte)
 
+        val tpMtiRange = tpIdx until (tpIdx + 1).coerceAtMost(bytes.size)
+        val tpMrRange = (tpIdx + 1).coerceAtMost(bytes.size) until (tpIdx + 2).coerceAtMost(bytes.size)
+        val tpRaStart = (tpIdx + 2).coerceAtMost(bytes.size)
+        val tpRaRange = tpRaStart until addrEnd
+        val tpSctsRange = sctsStart until sctsEnd
+        val tpDtRange = dtStart until dtEnd
+        val tpStRange = if (hasStatusByte) statusIdx until (statusIdx + 1) else (bytes.size - 1).coerceAtLeast(0) until bytes.size
+
+        fun sliceHex(range: IntRange): String {
+            if (range.isEmpty()) return ""
+            val startIdx = (range.first * 2).coerceAtMost(hex.length)
+            val endIdx = ((range.last + 1) * 2).coerceAtMost(hex.length)
+            return if (endIdx > startIdx) hex.substring(startIdx, endIdx) else ""
+        }
+
+        val rawSlices = linkedMapOf(
+            "SMSC" to smscHex,
+            "TP-MTI/FLAGS" to sliceHex(tpMtiRange),
+            "TP-MR" to sliceHex(tpMrRange),
+            "TP-RA" to sliceHex(tpRaRange),
+            "TP-SCTS" to sliceHex(tpSctsRange),
+            "TP-DT" to sliceHex(tpDtRange),
+            "TP-ST" to sliceHex(tpStRange)
+        )
+
+        val byteRanges = linkedMapOf(
+            "SMSC" to (0 until smscEnd),
+            "TP-MTI/FLAGS" to tpMtiRange,
+            "TP-MR" to tpMrRange,
+            "TP-RA" to tpRaRange,
+            "TP-SCTS" to tpSctsRange,
+            "TP-DT" to tpDtRange,
+            "TP-ST" to tpStRange
+        )
+
         val sections = buildList {
             add(PduSection("SMSC", if (smscLen == 0) "00 (None)" else "$smscHex (${smscLen}B)", PduSectionColor.CYAN))
-            add(
-                PduSection(
-                    "TP-MTI/FLAGS",
-                    "0x%02X (MTI=%d MMS=%d LP=%d SRQ=%d UDHI=%d)".format(
-                        firstOctet, mti, mms.bit, lp.bit, srq.bit, udhi.bit
-                    ),
-                    PduSectionColor.BLUE
-                )
-            )
+            add(PduSection("TP-MTI/FLAGS", "0x%02X".format(firstOctet), PduSectionColor.BLUE))
             add(PduSection("TP-MR", "$msgRef (0x%02X)".format(msgRef), PduSectionColor.MAGENTA))
-            add(
-                PduSection(
-                    "TP-RA",
-                    "${address.ifBlank { "UNKNOWN" }} (len=$addrLen toa=0x%02X)".format(addrType),
-                    PduSectionColor.AMBER
-                )
-            )
+            add(PduSection("TP-RA", address.ifBlank { "UNKNOWN" }, PduSectionColor.AMBER))
             add(PduSection("TP-SCTS", scts, PduSectionColor.BLUE))
             add(PduSection("TP-DT", dt, PduSectionColor.CYAN))
             add(PduSection("TP-ST", "$statusLabel (0x%02X)".format(statusByte), statusColor))
 
+            // Optional trailing fields per 3GPP TS 23.040 §9.2.3.27 (TP-PI)
             val piIdx = statusIdx + 1
             if (piIdx < bytes.size) {
                 val pi = bytes[piIdx].toInt() and 0xFF
-                var cursor = piIdx + 1
-                val pid = if ((pi and 0x01) != 0 && cursor < bytes.size) bytes[cursor++].toInt() and 0xFF else null
-                val dcs = if ((pi and 0x02) != 0 && cursor < bytes.size) bytes[cursor++].toInt() and 0xFF else null
-                val udl = if ((pi and 0x04) != 0 && cursor < bytes.size) bytes[cursor++].toInt() and 0xFF else null
-
+                val piHex = sliceHex(piIdx until piIdx + 1)
+                rawSlices["TP-PI"] = piHex
+                byteRanges["TP-PI"] = piIdx until piIdx + 1
                 add(PduSection("TP-PI", "0x%02X".format(pi), PduSectionColor.MUTED))
-                pid?.let { add(PduSection("TP-PID", "0x%02X".format(it), PduSectionColor.MAGENTA)) }
-                dcs?.let {
-                    add(
-                        PduSection(
-                            "TP-DCS",
-                            "0x%02X (${describeDcs(it)})".format(it),
-                            PduSectionColor.BLUE
-                        )
-                    )
+
+                var cursor = piIdx + 1
+                if ((pi and 0x01) != 0 && cursor < bytes.size) {
+                    rawSlices["TP-PID"] = sliceHex(cursor until cursor + 1)
+                    byteRanges["TP-PID"] = cursor until cursor + 1
+                    add(PduSection("TP-PID", "0x%02X".format(bytes[cursor].toInt() and 0xFF), PduSectionColor.BLUE))
+                    cursor += 1
                 }
-                udl?.let {
-                    val remaining = bytes.subList(cursor, bytes.size)
-                    val udHex = remaining.joinToString("") { b -> "%02X".format(b) }
-                    add(
-                        PduSection(
-                            "TP-UDL/UD",
-                            "UDL=$it • ${udHex.ifBlank { "NONE" }}",
-                            PduSectionColor.EMERALD
-                        )
-                    )
+                if ((pi and 0x02) != 0 && cursor < bytes.size) {
+                    rawSlices["TP-DCS"] = sliceHex(cursor until cursor + 1)
+                    byteRanges["TP-DCS"] = cursor until cursor + 1
+                    add(PduSection("TP-DCS", "0x%02X".format(bytes[cursor].toInt() and 0xFF), PduSectionColor.MAGENTA))
+                    cursor += 1
+                }
+                if ((pi and 0x04) != 0 && cursor < bytes.size) {
+                    val udl = bytes[cursor].toInt() and 0xFF
+                    val udEnd = (cursor + 1 + udl).coerceAtMost(bytes.size)
+                    rawSlices["TP-UDL/UD"] = sliceHex(cursor until udEnd)
+                    byteRanges["TP-UDL/UD"] = cursor until udEnd
+                    add(PduSection("TP-UDL/UD", "UDL=$udl", PduSectionColor.EMERALD))
                 }
             }
         }
@@ -146,42 +162,16 @@ object StatusReportDecoder {
             statusCode = statusByte,
             statusLabel = statusLabel,
             sections = sections,
-            warnings = warnings
+            rawSlices = rawSlices,
+            byteRanges = byteRanges
         )
     }
 
-    fun describeDcs(dcs: Int): String {
-        val code = dcs and 0xFF
-        return when {
-            (code and 0xC0) == 0x00 -> {
-                val alphabet = when ((code ushr 2) and 0x03) {
-                    0 -> "GSM-7"
-                    1 -> "8-bit"
-                    2 -> "UCS-2"
-                    else -> "Reserved"
-                }
-                val cls = if ((code and 0x10) != 0) " Class ${code and 0x03}" else ""
-                "General $alphabet$cls"
-            }
-            (code and 0xF0) == 0xF0 -> {
-                val alpha = if ((code and 0x04) != 0) "8-bit" else "GSM-7"
-                "Class ${code and 0x03} $alpha"
-            }
-            (code and 0xF0) in listOf(0xC0, 0xD0, 0xE0) -> "MWI 0x%02X".format(code)
-            else -> "Reserved 0x%02X".format(code)
-        }
-    }
-
-    private val Boolean.bit: Int get() = if (this) 1 else 0
-
-    private fun classifyStatus(code: Int): Pair<String, PduSectionColor> = when (code) {
-        0x00 -> "DELIVERED" to PduSectionColor.EMERALD
-        0x01 -> "FORWARDED_UNCONFIRMED" to PduSectionColor.EMERALD
-        0x02 -> "REPLACED_BY_SC" to PduSectionColor.EMERALD
-        in 0x03..0x1F -> "SHORT_MSG_ACCEPTED" to PduSectionColor.EMERALD
-        in 0x20..0x2F -> "TEMP_ERROR_RETRYING" to PduSectionColor.AMBER
-        in 0x40..0x4F -> "PERM_ERROR_FAILED" to PduSectionColor.CRIMSON
-        in 0x60..0x6F -> "TEMP_ERROR_STOPPED" to PduSectionColor.CRIMSON
+    private fun classifyStatus(code: Int): Pair<String, PduSectionColor> = when {
+        code == 0x00 -> "DELIVERED" to PduSectionColor.EMERALD
+        code in 0x01..0x1F -> "SHORT_MSG_ACCEPTED" to PduSectionColor.EMERALD
+        code in 0x20..0x2F -> "TEMP_ERROR_RETRYING" to PduSectionColor.AMBER
+        code in 0x40..0x6F -> "PERM_ERROR_FAILED" to PduSectionColor.CRIMSON
         else -> "STATUS_0x%02X".format(code and 0xFF) to PduSectionColor.MUTED
     }
 
@@ -189,7 +179,9 @@ object StatusReportDecoder {
         if (slice.size < 7) return slice.joinToString("") { "%02X".format(it) }
         fun swap(b: Byte): String {
             val v = b.toInt() and 0xFF
-            return "${v and 0x0F}${(v ushr 4) and 0x0F}"
+            val lo = v and 0x0F
+            val hi = (v ushr 4) and 0x0F
+            return "$lo$hi"
         }
         val yr = swap(slice[0])
         val mo = swap(slice[1])
@@ -207,7 +199,7 @@ object StatusReportDecoder {
 
     private fun decodeSemiOctetBcd(bytes: List<Byte>, addrType: Int): String {
         val sb = StringBuilder()
-        if (((addrType ushr 4) and 0x07) == 1) sb.append("+")
+        if ((addrType and 0x70) == 0x50) sb.append("+")
         for (b in bytes) {
             val v = b.toInt() and 0xFF
             val lo = v and 0x0F
