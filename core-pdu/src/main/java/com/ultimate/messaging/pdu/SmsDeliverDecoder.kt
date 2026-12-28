@@ -5,14 +5,21 @@ data class DecodedSmsDeliver(
     val originator: String,
     val timestamp: String,
     val hasUdh: Boolean,
+    val hasMoreMessages: Boolean = false,
+    val statusReportRequested: Boolean = false,
+    val replyPath: Boolean = false,
+    val pid: Int = 0,
+    val dcs: Int = 0,
+    val metadata: Map<String, String> = emptyMap(),
     val sections: List<PduSection>,
-    val slices: Map<String, String>
+    val slices: Map<String, String>,
+    val byteRanges: Map<String, IntRange> = emptyMap()
 )
 
 object SmsDeliverDecoder {
     fun decodeHex(rawHex: String): DecodedSmsDeliver {
-        val hex = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
-        val bytes = hex.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }
+        val hex = PduCommon.cleanHex(rawHex)
+        val bytes = if (hex.length % 2 == 0) PduCommon.hexToBytes(hex).toList() else emptyList()
         if (bytes.size < 4) {
             return DecodedSmsDeliver(
                 rawHex = hex,
@@ -20,17 +27,21 @@ object SmsDeliverDecoder {
                 timestamp = "N/A",
                 hasUdh = false,
                 sections = listOf(PduSection("RAW_HEX", hex.ifBlank { "EMPTY" }, PduSectionColor.MUTED)),
-                slices = mapOf("RAW_HEX" to hex)
+                slices = mapOf("RAW_HEX" to hex),
+                byteRanges = if (bytes.isNotEmpty()) mapOf("RAW_HEX" to (0 until bytes.size)) else emptyMap()
             )
         }
 
         val smscLen = bytes[0].toInt() and 0xFF
         val smscEnd = (1 + smscLen).coerceAtMost(bytes.size)
-        val smscSlice = hex.substring(0, (smscEnd * 2).coerceAtMost(hex.length))
+        val smscRange = 0 until smscEnd
+        val smscSlice = PduCommon.sliceHex(hex, smscRange.first, smscRange.last + 1)
 
         val tpIdx = smscEnd
         val firstOctet = bytes.getOrNull(tpIdx)?.toInt()?.and(0xFF) ?: 0
+        val tpRp = (firstOctet and 0x80) != 0
         val tpUdhi = (firstOctet and 0x40) != 0
+        val tpSri = (firstOctet and 0x20) != 0
         val tpMms = (firstOctet and 0x04) != 0
 
         val oaLen = bytes.getOrNull(tpIdx + 1)?.toInt()?.and(0xFF) ?: 0
@@ -39,102 +50,155 @@ object SmsDeliverDecoder {
         val oaStart = (tpIdx + 3).coerceAtMost(bytes.size)
         val oaEnd = (oaStart + oaByteCount).coerceAtMost(bytes.size)
         val oaBytes = if (oaEnd > oaStart) bytes.subList(oaStart, oaEnd) else emptyList()
-        val oaSlice = hex.substring(
-            ((tpIdx + 1) * 2).coerceAtMost(hex.length),
-            (oaEnd * 2).coerceAtMost(hex.length)
-        )
-        val originator = decodeAddress(oaBytes, oaType, oaLen)
+        val oaRange = (tpIdx + 1).coerceAtMost(bytes.size) until oaEnd
+        val oaSlice = PduCommon.sliceHex(hex, oaRange.first, oaRange.last + 1)
+        val originator = PduCommon.decodeAddress(oaBytes, oaType, oaLen)
 
         val pidIdx = oaEnd
-        val dcsIdx = pidIdx + 1
+        val dcsIdx = (pidIdx + 1).coerceAtMost(bytes.size)
         val pid = bytes.getOrNull(pidIdx)?.toInt()?.and(0xFF) ?: 0
         val dcs = bytes.getOrNull(dcsIdx)?.toInt()?.and(0xFF) ?: 0
 
         val sctsStart = (dcsIdx + 1).coerceAtMost(bytes.size)
         val sctsEnd = (sctsStart + 7).coerceAtMost(bytes.size)
-        val sctsSlice = hex.substring(
-            (sctsStart * 2).coerceAtMost(hex.length),
-            (sctsEnd * 2).coerceAtMost(hex.length)
-        )
-        val scts = if (sctsEnd > sctsStart) decodeTimestamp(bytes.subList(sctsStart, sctsEnd)) else "N/A"
+        val sctsRange = sctsStart until sctsEnd
+        val sctsSlice = PduCommon.sliceHex(hex, sctsRange.first, sctsRange.last + 1)
+        val scts = if (sctsEnd > sctsStart) {
+            PduCommon.decodeTimestamp(bytes.subList(sctsStart, sctsEnd), includeUtcPrefix = true)
+        } else "N/A"
 
         val udlIdx = sctsEnd
         val udl = bytes.getOrNull(udlIdx)?.toInt()?.and(0xFF) ?: 0
-        val udSlice = hex.substring((udlIdx * 2).coerceAtMost(hex.length))
-        val udPayloadBytes = (bytes.size - (udlIdx + 1)).coerceAtLeast(0)
+        val udStart = (udlIdx + 1).coerceAtMost(bytes.size)
+        val udRange = udlIdx.coerceAtMost(bytes.size) until bytes.size
+        val udSlice = PduCommon.sliceHex(hex, udRange.first, udRange.last + 1)
+        val udBytes = if (udStart < bytes.size) bytes.subList(udStart, bytes.size) else emptyList()
 
+        val meta = linkedMapOf<String, String>(
+            "originator" to originator,
+            "pid" to "0x%02X".format(pid),
+            "dcs" to "0x%02X".format(dcs)
+        )
+        var udhSummary: String? = null
+        var payloadStart = 0
+        if (tpUdhi && udBytes.isNotEmpty()) {
+            val udhl = udBytes[0].toInt() and 0xFF
+            val udhEnd = (1 + udhl).coerceAtMost(udBytes.size)
+            payloadStart = udhEnd
+            val ies = mutableListOf<String>()
+            var p = 1
+            while (p + 1 < udhEnd) {
+                val iei = udBytes[p].toInt() and 0xFF
+                val len = udBytes[p + 1].toInt() and 0xFF
+                val dStart = p + 2
+                val dEnd = (dStart + len).coerceAtMost(udhEnd)
+                when (iei) {
+                    0x00 -> {
+                        if (dEnd - dStart >= 3) {
+                            meta["concatRef"] = (udBytes[dStart].toInt() and 0xFF).toString()
+                            meta["concatTotal"] = (udBytes[dStart + 1].toInt() and 0xFF).toString()
+                            meta["concatSeq"] = (udBytes[dStart + 2].toInt() and 0xFF).toString()
+                        }
+                        ies += "Concat-8bit"
+                    }
+                    0x08 -> {
+                        if (dEnd - dStart >= 4) {
+                            val ref = ((udBytes[dStart].toInt() and 0xFF) shl 8) or (udBytes[dStart + 1].toInt() and 0xFF)
+                            meta["concatRef"] = ref.toString()
+                            meta["concatTotal"] = (udBytes[dStart + 2].toInt() and 0xFF).toString()
+                            meta["concatSeq"] = (udBytes[dStart + 3].toInt() and 0xFF).toString()
+                        }
+                        ies += "Concat-16bit"
+                    }
+                    0x04, 0x05 -> {
+                        if (iei == 0x04 && dEnd - dStart >= 2) {
+                            meta["dstPort"] = (udBytes[dStart].toInt() and 0xFF).toString()
+                            meta["srcPort"] = (udBytes[dStart + 1].toInt() and 0xFF).toString()
+                        } else if (iei == 0x05 && dEnd - dStart >= 4) {
+                            meta["dstPort"] = (((udBytes[dStart].toInt() and 0xFF) shl 8) or (udBytes[dStart + 1].toInt() and 0xFF)).toString()
+                            meta["srcPort"] = (((udBytes[dStart + 2].toInt() and 0xFF) shl 8) or (udBytes[dStart + 3].toInt() and 0xFF)).toString()
+                        }
+                        ies += "Port-${if (iei == 0x04) "8" else "16"}bit"
+                    }
+                    0x24 -> {
+                        meta["langLockShift"] = (udBytes.getOrNull(dStart)?.toInt()?.and(0xFF) ?: 0).toString()
+                        ies += "Lang-Lock"
+                    }
+                    0x25 -> {
+                        meta["langSingleShift"] = (udBytes.getOrNull(dStart)?.toInt()?.and(0xFF) ?: 0).toString()
+                        ies += "Lang-Single"
+                    }
+                    else -> ies += "IE-0x%02X".format(iei)
+                }
+                p += 2 + len
+            }
+            udhSummary = ies.joinToString(", ").ifEmpty { "UDHL=$udhl" }
+        }
+        val payloadBytes = if (payloadStart < udBytes.size) udBytes.subList(payloadStart, udBytes.size) else emptyList()
+        if (payloadBytes.isNotEmpty()) {
+            meta["udPayloadHex"] = PduCommon.bytesToHex(payloadBytes.toByteArray())
+        }
+
+        val tpMtiRange = tpIdx.coerceAtMost(bytes.size) until (tpIdx + 1).coerceAtMost(bytes.size)
+        val tpPidRange = pidIdx.coerceAtMost(bytes.size) until (pidIdx + 1).coerceAtMost(bytes.size)
+        val tpDcsRange = dcsIdx.coerceAtMost(bytes.size) until (dcsIdx + 1).coerceAtMost(bytes.size)
+
+        val byteRanges = linkedMapOf(
+            "SMSC" to smscRange,
+            "TP-MTI/FLAGS" to tpMtiRange,
+            "TP-OA" to oaRange,
+            "TP-PID" to tpPidRange,
+            "TP-DCS" to tpDcsRange,
+            "TP-SCTS" to sctsRange,
+            "TP-UDL/UD" to udRange
+        )
         val slices = linkedMapOf(
             "SMSC" to smscSlice,
-            "TP-MTI/MMS" to hex.substring((tpIdx * 2).coerceAtMost(hex.length), ((tpIdx + 1) * 2).coerceAtMost(hex.length)),
+            "TP-MTI/MMS" to PduCommon.sliceHex(hex, tpMtiRange.first, tpMtiRange.last + 1),
             "TP-OA" to oaSlice,
-            "TP-PID" to hex.substring((pidIdx * 2).coerceAtMost(hex.length), ((pidIdx + 1) * 2).coerceAtMost(hex.length)),
-            "TP-DCS" to hex.substring((dcsIdx * 2).coerceAtMost(hex.length), ((dcsIdx + 1) * 2).coerceAtMost(hex.length)),
+            "TP-PID" to PduCommon.sliceHex(hex, tpPidRange.first, tpPidRange.last + 1),
+            "TP-DCS" to PduCommon.sliceHex(hex, tpDcsRange.first, tpDcsRange.last + 1),
             "TP-SCTS" to sctsSlice,
             "TP-UDL/UD" to udSlice
         )
 
-        val sections = listOf(
-            PduSection("SMSC", if (smscLen == 0) "00 (None)" else "$smscSlice (${smscLen}B)", PduSectionColor.CYAN),
-            PduSection("TP-MTI/MMS", "0x%02X (UDHI=%d, MMS=%d)".format(firstOctet, if (tpUdhi) 1 else 0, if (tpMms) 1 else 0), PduSectionColor.BLUE),
-            PduSection("TP-OA", originator.ifBlank { "UNKNOWN" }, PduSectionColor.AMBER),
-            PduSection("TP-PID", "0x%02X".format(pid), PduSectionColor.MAGENTA),
-            PduSection("TP-DCS", "0x%02X".format(dcs), PduSectionColor.BLUE),
-            PduSection("TP-SCTS", scts, PduSectionColor.CYAN),
-            PduSection("TP-UDL/UD", "UDL=$udl • ${udPayloadBytes}B${if (tpUdhi) " • UDH" else ""}", PduSectionColor.EMERALD)
-        )
+        val sections = buildList {
+            add(PduSection("SMSC", if (smscLen == 0) "00 (None)" else "$smscSlice (${smscLen}B)", PduSectionColor.CYAN))
+            add(
+                PduSection(
+                    "TP-MTI/FLAGS",
+                    "0x%02X (RP=%d, UDHI=%d, SRI=%d, MMS=%d)".format(
+                        firstOctet,
+                        if (tpRp) 1 else 0,
+                        if (tpUdhi) 1 else 0,
+                        if (tpSri) 1 else 0,
+                        if (tpMms) 1 else 0
+                    ),
+                    PduSectionColor.BLUE
+                )
+            )
+            add(PduSection("TP-OA", originator.ifBlank { "UNKNOWN" }, PduSectionColor.AMBER))
+            add(PduSection("TP-PID", "0x%02X".format(pid), PduSectionColor.MAGENTA))
+            add(PduSection("TP-DCS", PduCommon.describeDcsDetailed(dcs), PduSectionColor.BLUE))
+            add(PduSection("TP-SCTS", scts, PduSectionColor.CYAN))
+            udhSummary?.let { add(PduSection("TP-UDH", it, PduSectionColor.AMBER)) }
+            add(PduSection("TP-UDL/UD", "UDL=$udl • ${payloadBytes.size}B", PduSectionColor.EMERALD))
+        }
 
         return DecodedSmsDeliver(
             rawHex = hex,
             originator = originator,
             timestamp = scts,
             hasUdh = tpUdhi,
+            hasMoreMessages = tpMms,
+            statusReportRequested = tpSri,
+            replyPath = tpRp,
+            pid = pid,
+            dcs = dcs,
+            metadata = meta,
             sections = sections,
-            slices = slices
+            slices = slices,
+            byteRanges = byteRanges
         )
-    }
-
-    private fun decodeAddress(bytes: List<Byte>, addrType: Int, oaLenSemiOctets: Int): String {
-        val ton = (addrType ushr 4) and 0x07
-        if (ton == 5) {
-            val septetCount = (oaLenSemiOctets * 4) / 7
-            return decodeGsm7Septets(bytes, septetCount)
-        }
-        val sb = StringBuilder()
-        if (ton == 1) sb.append("+")
-        for (b in bytes) {
-            val v = b.toInt() and 0xFF
-            val lo = v and 0x0F
-            val hi = (v ushr 4) and 0x0F
-            if (lo <= 9) sb.append(lo)
-            if (hi <= 9) sb.append(hi)
-        }
-        return sb.toString()
-    }
-
-    private fun decodeGsm7Septets(bytes: List<Byte>, septetCount: Int): String {
-        if (bytes.isEmpty() || septetCount <= 0) return ""
-        val out = StringBuilder(septetCount)
-        for (i in 0 until septetCount) {
-            val bitOffset = i * 7
-            val byteIdx = bitOffset / 8
-            val shift = bitOffset % 8
-            val curr = bytes.getOrNull(byteIdx)?.toInt()?.and(0xFF) ?: 0
-            val next = bytes.getOrNull(byteIdx + 1)?.toInt()?.and(0xFF) ?: 0
-            val value = ((curr ushr shift) or (next shl (8 - shift))) and 0x7F
-            out.append(if (value == 0x00) '@' else value.toChar())
-        }
-        return out.toString().trim()
-    }
-
-    private fun decodeTimestamp(slice: List<Byte>): String {
-        if (slice.size < 7) return slice.joinToString("") { "%02X".format(it) }
-        fun swap(b: Byte): String {
-            val v = b.toInt() and 0xFF
-            return "${v and 0x0F}${(v ushr 4) and 0x0F}"
-        }
-        val tzRaw = slice[6].toInt() and 0xFF
-        val sign = if ((tzRaw and 0x08) != 0) "-" else "+"
-        val tzQuarters = ((tzRaw and 0x07) * 10) + ((tzRaw ushr 4) and 0x0F)
-        return "20${swap(slice[0])}-${swap(slice[1])}-${swap(slice[2])} ${swap(slice[3])}:${swap(slice[4])}:${swap(slice[5])} UTC$sign%02d:%02d".format(tzQuarters / 4, (tzQuarters % 4) * 15)
     }
 }
