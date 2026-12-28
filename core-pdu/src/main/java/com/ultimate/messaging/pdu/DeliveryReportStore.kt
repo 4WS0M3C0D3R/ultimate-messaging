@@ -121,6 +121,14 @@ object DeliveryReportStore {
             DeliveryLabPersistence.saveReports(emptyList())
         }
     }
+    
+    fun delete(id: Long) {
+        synchronized(lock) {
+            val updated = _reports.value.filterNot { it.id == id }
+            _reports.value = updated
+            DeliveryLabPersistence.saveReports(updated)
+        }
+    }
 
     private fun samePhone(a: String, b: String): Boolean {
         val da = a.filter { it.isDigit() }.takeLast(10)

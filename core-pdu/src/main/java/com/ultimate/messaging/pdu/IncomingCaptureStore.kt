@@ -103,11 +103,27 @@ object IncomingCaptureStore {
             DeliveryLabPersistence.saveSmsDelivers(emptyList())
         }
     }
-
+    
     fun clearMmsEvents() {
         synchronized(lock) {
             _mmsEvents.value = emptyList()
             DeliveryLabPersistence.saveMmsEvents(emptyList())
+        }
+    }
+    
+    fun deleteSmsDeliver(id: Long) {
+        synchronized(lock) {
+            val updated = _smsDelivers.value.filterNot { it.id == id }
+            _smsDelivers.value = updated
+            DeliveryLabPersistence.saveSmsDelivers(updated)
+        }
+    }
+    
+    fun deleteMmsEvent(id: Long) {
+        synchronized(lock) {
+            val updated = _mmsEvents.value.filterNot { it.id == id }
+            _mmsEvents.value = updated
+            DeliveryLabPersistence.saveMmsEvents(updated)
         }
     }
 }

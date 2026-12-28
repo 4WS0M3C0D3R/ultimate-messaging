@@ -1,10 +1,10 @@
 package com.ultimate.messaging.lab
 
 import com.ultimate.messaging.pdu.PduSectionColor
-import com.ultimate.messaging.pdu.StatusReportDecoder
 
 enum class LabProtocol(val label: String) {
-    STATUS_REPORT("Status Report"),
+    ALL("All"),
+    STATUS_REPORT("SR / Sent"),
     SMS_DELIVER("SMS-DELIVER"),
     MMS("MMS / WAP")
 }
@@ -20,6 +20,20 @@ data class PduFieldSpec(
 )
 
 object PduFieldCatalog {
+    // Synthetic sample SMS-STATUS-REPORT PDU (0x00 DELIVERED) for empty-state / quick testing
+    const val sampleStatusReportHex =
+        "079119890150619906810A815872124234622182220011226221822200212200"
+
+    val statusReportSpecs = listOf(
+        PduFieldSpec("SMSC", "Service Centre Address", "Len + TON/NPI + BCD", "+919810051699", "Length-prefixed SMSC address that issued the status report.", "3GPP TS 23.040", PduSectionColor.CYAN),
+        PduFieldSpec("TP-MTI/FLAGS", "First Octet Flags", "1 byte", "0x06", "Message type indicator & status report qualifiers.", "3GPP TS 23.040 §9.2.3.1", PduSectionColor.BLUE),
+        PduFieldSpec("TP-MR", "Message Reference", "1 byte", "129 (0x81)", "Matches the original SMS-SUBMIT reference number.", "3GPP TS 23.040 §9.2.3.6", PduSectionColor.MAGENTA),
+        PduFieldSpec("TP-RA", "Recipient Address", "Len + TON/NPI + BCD", "8527212443", "Destination handset address in semi-octet BCD.", "3GPP TS 23.040 §9.2.3.8", PduSectionColor.AMBER),
+        PduFieldSpec("TP-SCTS", "SC Timestamp", "7 bytes BCD+TZ", "2026-12-28 22:00:11", "Time SMSC accepted the original SMS-SUBMIT.", "3GPP TS 23.040 §9.2.3.11", PduSectionColor.BLUE),
+        PduFieldSpec("TP-DT", "Discharge Time", "7 bytes BCD+TZ", "2026-12-28 22:00:21", "Time status report was generated / delivered.", "3GPP TS 23.040 §9.2.3.12", PduSectionColor.CYAN),
+        PduFieldSpec("TP-ST", "Status Code", "1 byte", "DELIVERED (0x00)", "0x00=Delivered; 0x20-0x2F=Temp Error; 0x40+=Failed.", "3GPP TS 23.040 §9.2.3.15", PduSectionColor.EMERALD)
+    )
+
     val incomingSmsDeliverSpecs = listOf(
         PduFieldSpec("SCA", "Service Centre Address", "Len + TON/NPI + BCD", "+9198...", "SMSC address that routed the incoming SMS-DELIVER.", "3GPP TS 23.040 §9.2.2.1", PduSectionColor.CYAN),
         PduFieldSpec("TP-MTI/MMS", "Message Type & More Messages", "1 byte (bits 0-2)", "0x04", "00 = SMS-DELIVER; bit 2 = More Messages to Send.", "3GPP TS 23.040 §9.2.3.1", PduSectionColor.BLUE),
@@ -40,26 +54,16 @@ object PduFieldCatalog {
     )
 
     fun sliceFor(label: String, rawHex: String): String {
-        val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+        val clean = rawHex.uppercase()
         if (clean.isBlank()) return "—"
-        val decoded = StatusReportDecoder.decodeHex(clean)
-        decoded.rawSlices[label]?.takeIf { it.isNotBlank() }?.let { return it }
-
-        val smscLenBytes = clean.take(2).toIntOrNull(16) ?: 0
-        val smscHexLen = ((1 + smscLenBytes) * 2).coerceAtMost(clean.length)
-        val tpHex = clean.substring(smscHexLen)
         return when {
-            label.startsWith("SMSC") -> clean.take(smscHexLen)
-            label.startsWith("TP-MTI") -> tpHex.take(2).ifBlank { "—" }
-            label.startsWith("TP-MR") -> tpHex.drop(2).take(2).ifBlank { "—" }
-            label.startsWith("TP-RA") -> {
-                val addrLen = tpHex.drop(4).take(2).toIntOrNull(16) ?: 0
-                val addrHexLen = 4 + (((addrLen + 1) / 2) * 2)
-                tpHex.drop(4).take(addrHexLen).ifBlank { "—" }
-            }
-            label.startsWith("TP-SCTS") -> clean.takeLast(30).take(14)
-            label.startsWith("TP-DT") -> clean.takeLast(16).take(14)
-            label.startsWith("TP-ST") -> clean.takeLast(2).ifBlank { "—" }
+            label.startsWith("SMSC") || label.startsWith("SCA") -> clean.take(6)
+            label.startsWith("TP-MTI") -> clean.drop(2).take(2)
+            label.startsWith("TP-MR") -> clean.drop(4).take(2)
+            label.startsWith("TP-RA") || label.startsWith("TP-OA") -> clean.drop(6).take(14)
+            label.startsWith("TP-SCTS") -> clean.drop(20).take(14)
+            label.startsWith("TP-DT") -> clean.drop(34).take(14)
+            label.startsWith("TP-ST") -> clean.takeLast(2)
             else -> clean.take(8)
         }
     }
@@ -67,16 +71,12 @@ object PduFieldCatalog {
     fun specFor(label: String, rawHex: String): PduFieldSpec {
         val slice = sliceFor(label, rawHex)
         return when {
-            label.startsWith("SMSC") -> PduFieldSpec("SMSC", "Service Centre Address", slice, label, "Length-prefixed SMSC address (length byte + ToA + BCD).", "3GPP TS 23.040", PduSectionColor.CYAN)
+            label.startsWith("SMSC") -> PduFieldSpec("SMSC", "Service Centre Address", slice, label, "Length-prefixed SMSC address.", "3GPP TS 23.040", PduSectionColor.CYAN)
             label.startsWith("TP-MTI") -> PduFieldSpec("TP-MTI/FLAGS", "First Octet Flags", slice, label, "Message type indicator & status report qualifiers.", "3GPP TS 23.040 §9.2.3.1", PduSectionColor.BLUE)
             label.startsWith("TP-MR") -> PduFieldSpec("TP-MR", "Message Reference", slice, label, "Matches SMS-SUBMIT reference number.", "3GPP TS 23.040 §9.2.3.6", PduSectionColor.MAGENTA)
-            label.startsWith("TP-RA") -> PduFieldSpec("TP-RA", "Recipient Address", slice, label, "Address length + ToA + destination BCD digits.", "3GPP TS 23.040 §9.2.3.8", PduSectionColor.AMBER)
+            label.startsWith("TP-RA") -> PduFieldSpec("TP-RA", "Recipient Address", slice, label, "Destination handset address in semi-octet BCD.", "3GPP TS 23.040 §9.2.3.8", PduSectionColor.AMBER)
             label.startsWith("TP-SCTS") -> PduFieldSpec("TP-SCTS", "SC Timestamp", slice, label, "Time SMSC accepted the original SMS-SUBMIT.", "3GPP TS 23.040 §9.2.3.11", PduSectionColor.BLUE)
             label.startsWith("TP-DT") -> PduFieldSpec("TP-DT", "Discharge Time", slice, label, "Time status report was generated / delivered.", "3GPP TS 23.040 §9.2.3.12", PduSectionColor.CYAN)
-            label.startsWith("TP-PI") -> PduFieldSpec("TP-PI", "Parameter Indicator", slice, label, "Indicates presence of optional TP-PID, TP-DCS, and TP-UDL.", "3GPP TS 23.040 §9.2.3.27", PduSectionColor.MUTED)
-            label.startsWith("TP-PID") -> PduFieldSpec("TP-PID", "Protocol Identifier", slice, label, "Optional protocol identifier echo.", "3GPP TS 23.040 §9.2.3.9", PduSectionColor.BLUE)
-            label.startsWith("TP-DCS") -> PduFieldSpec("TP-DCS", "Data Coding Scheme", slice, label, "Optional data coding scheme echo.", "3GPP TS 23.038", PduSectionColor.MAGENTA)
-            label.startsWith("TP-UDL") -> PduFieldSpec("TP-UDL/UD", "User Data Length & Payload", slice, label, "Optional user data echo.", "3GPP TS 23.040 §9.2.3.24", PduSectionColor.EMERALD)
             else -> PduFieldSpec("TP-ST", "Status Code", slice, label, "0x00=Delivered; 0x20-0x2F=Temporary/Pending; 0x40+=Failed.", "3GPP TS 23.040 §9.2.3.15", PduSectionColor.EMERALD)
         }
     }
