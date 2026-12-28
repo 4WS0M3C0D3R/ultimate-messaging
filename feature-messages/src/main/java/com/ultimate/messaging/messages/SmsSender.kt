@@ -34,7 +34,6 @@ object SmsSender {
             }
         }
 
-        // 1. Insert into Outbox first so Outbox is populated while in-flight
         val outboxUri: Uri? = runCatching {
             val values = ContentValues().apply {
                 put(Telephony.Sms.ADDRESS, destination)
@@ -47,54 +46,77 @@ object SmsSender {
         }.getOrNull()
         val outboxId = outboxUri?.lastPathSegment?.toLongOrNull() ?: -1L
 
-        val reqCode = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
+        val attemptId = System.currentTimeMillis()
+        val baseReqCode = ((attemptId xor destination.hashCode().toLong()) and 0x3FFFFFFF).toInt()
+
         val sentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        // Delivery PendingIntent MUST be FLAG_MUTABLE on Android 12+ so OS can attach "pdu" byte array
         val deliveryFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
 
-        val sentIntent = PendingIntent.getBroadcast(
-            context,
-            reqCode,
-            Intent(context, SmsStatusReceiver::class.java).apply {
-                action = "com.ultimate.messaging.SMS_SENT"
-                putExtra("dest", destination)
-                putExtra("body", body)
-                putExtra("outbox_id", outboxId)
-                putExtra("sub_id", subscriptionId)
-            },
-            sentFlags
-        )
-
-        val deliveryIntent = if (requestDeliveryReport) {
-            DeliveryReportStore.recordPending(destination = destination, messageBody = body)
+        fun buildSentPi(reqCode: Int, partIndex: Int, partCount: Int): PendingIntent =
             PendingIntent.getBroadcast(
                 context,
-                reqCode + 1,
+                reqCode,
+                Intent(context, SmsStatusReceiver::class.java).apply {
+                    action = "com.ultimate.messaging.SMS_SENT"
+                    putExtra("dest", destination)
+                    putExtra("body", body)
+                    putExtra("outbox_id", outboxId)
+                    putExtra("sub_id", subscriptionId)
+                    putExtra("attempt_id", attemptId)
+                    putExtra("part_index", partIndex)
+                    putExtra("part_count", partCount)
+                },
+                sentFlags
+            )
+
+        fun buildDeliveryPi(reqCode: Int, partIndex: Int, partCount: Int): PendingIntent =
+            PendingIntent.getBroadcast(
+                context,
+                reqCode,
                 Intent(context, SmsStatusReceiver::class.java).apply {
                     action = "com.ultimate.messaging.SMS_DELIVERED"
                     putExtra("dest", destination)
                     putExtra("body", body)
+                    putExtra("attempt_id", attemptId)
+                    putExtra("part_index", partIndex)
+                    putExtra("part_count", partCount)
                 },
                 deliveryFlags
             )
-        } else null
+
+        if (requestDeliveryReport) {
+            DeliveryReportStore.recordPending(
+                destination = destination,
+                messageBody = body,
+                id = if (outboxId > 0L) outboxId else attemptId
+            )
+        }
 
         val parts = smsManager.divideMessage(body)
+        val partCount = parts.size.coerceAtLeast(1)
+
         if (parts.size > 1) {
-            val sentIntents = ArrayList<PendingIntent>().apply { repeat(parts.size) { add(sentIntent) } }
-            val delIntents = if (deliveryIntent != null) {
-                ArrayList<PendingIntent>().apply { repeat(parts.size) { add(deliveryIntent) } }
-            } else null
+            val sentIntents = ArrayList<PendingIntent>(parts.size)
+            val delIntents = if (requestDeliveryReport) ArrayList<PendingIntent>(parts.size) else null
+            parts.indices.forEach { idx ->
+                val partReq = baseReqCode + (idx * 4)
+                sentIntents.add(buildSentPi(partReq, idx, partCount))
+                delIntents?.add(buildDeliveryPi(partReq + 1, idx, partCount))
+            }
             smsManager.sendMultipartTextMessage(destination, null, parts, sentIntents, delIntents)
         } else {
+            val sentIntent = buildSentPi(baseReqCode, 0, 1)
+            val deliveryIntent = if (requestDeliveryReport) {
+                buildDeliveryPi(baseReqCode + 1, 0, 1)
+            } else null
             smsManager.sendTextMessage(destination, null, body, sentIntent, deliveryIntent)
         }
 
