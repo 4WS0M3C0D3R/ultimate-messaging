@@ -813,7 +813,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         // Single unified chronological feed across SR, SMS-DELIVER, and MMS
         unifiedItems.forEach { item ->
             val cardKey = item.stableKey
-            val expanded = expandedCards[cardKey] ?: true
+            val expanded = expandedCards[cardKey] ?: false
 
             when (item) {
                 is UnifiedLabItem.Sr -> {

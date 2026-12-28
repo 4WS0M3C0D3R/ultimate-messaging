@@ -154,7 +154,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                         pidHex = "%02X".format(t.defaultPid)
                         dcsHex = "%02X".format(t.defaultDcs)
                         destPortText = t.defaultPort?.toString().orEmpty()
-                        useBinaryApi = (t == SpecialSmsType.BINARY_DATA || t == SpecialSmsType.WAP_PUSH)
+                        useBinaryApi = (t == SpecialSmsType.PORT_16BIT_DATA || t == SpecialSmsType.WAP_PUSH)
                     },
                     label = { Text(t.label) }
                 )

@@ -32,4 +32,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation(project(":core-pdu"))
 }

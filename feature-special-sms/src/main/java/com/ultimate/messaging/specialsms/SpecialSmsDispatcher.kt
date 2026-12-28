@@ -125,8 +125,8 @@ object SpecialSmsDispatcher {
             base
         }
 
-        val isWspCategory = req.category == SpecialTransportCategory.WAP_PUSH ||
-            req.category == SpecialTransportCategory.MMS_PROBES
+        val isWspCategory = req.type.category == SpecialTransportCategory.WAP_PUSH ||
+            req.type.category == SpecialTransportCategory.MMS_PROBES
         return if (isWspCategory && req.wrapInWspPush && req.type != SpecialSmsType.LAB_LOOPBACK_MMS) {
             wrapWspPush(req.wspTransactionId, withUdh)
         } else {
@@ -249,8 +249,8 @@ object SpecialSmsDispatcher {
 
             val scAddr = req.smscAddress.trim().ifBlank { null }
             val useBinary = req.useBinaryDataApi ||
-                req.category == SpecialTransportCategory.WAP_PUSH ||
-                req.category == SpecialTransportCategory.MMS_PROBES ||
+                req.type.category == SpecialTransportCategory.WAP_PUSH ||
+                req.type.category == SpecialTransportCategory.MMS_PROBES ||
                 req.type == SpecialSmsType.PORT_16BIT_DATA ||
                 req.type == SpecialSmsType.VCARD_PUSH ||
                 req.type == SpecialSmsType.OTA_PROVISIONING
