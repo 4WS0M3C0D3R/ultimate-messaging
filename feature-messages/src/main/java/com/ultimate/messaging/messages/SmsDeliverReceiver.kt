@@ -14,46 +14,54 @@ class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
-        val subId = intent.getIntExtra("subscription", intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", -1))
+        val subId = intent.getIntExtra(
+            "subscription",
+            intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", -1)
+        )
+        val pendingResult = goAsync()
 
-        val grouped = messages.groupBy { it.originatingAddress.orEmpty() }
-        for ((origin, parts) in grouped) {
-            val body = parts.joinToString("") { it.displayMessageBody.orEmpty() }
-            val partHexes = parts.mapNotNull { msg ->
-                msg.pdu?.joinToString("") { "%02X".format(it) }?.takeIf { it.isNotBlank() }
-            }
-            val hex = partHexes.firstOrNull().orEmpty()
-            val ts = parts.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
-            Log.i("ULTIMATE_SMS", "origin=$origin subId=$subId parts=${partHexes.size} pduLen=${hex.length / 2}")
-
-            IncomingCaptureStore.recordSmsDeliver(
-                originator = origin.ifBlank { "UNKNOWN" },
-                body = body,
-                subscriptionId = subId,
-                rawPduHex = hex
-            )
-
-            if (isDefaultSmsApp(context)) {
-                runCatching {
-                    val values = ContentValues().apply {
-                        put(Telephony.Sms.ADDRESS, origin)
-                        put(Telephony.Sms.BODY, body)
-                        put(Telephony.Sms.DATE, ts)
-                        put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
-                        put(Telephony.Sms.READ, 0)
-                        if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+        Thread {
+            try {
+                val grouped = messages.groupBy { it.originatingAddress.orEmpty() }
+                for ((origin, parts) in grouped) {
+                    val body = parts.joinToString("") { it.displayMessageBody.orEmpty() }
+                    val hex = parts.joinToString("") { msg ->
+                        msg.pdu?.joinToString("") { "%02X".format(it) }.orEmpty()
                     }
-                    context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+                    val ts = parts.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
+                    Log.i("ULTIMATE_SMS", "origin=$origin subId=$subId pduLen=${hex.length / 2}")
+
+                    IncomingCaptureStore.recordSmsDeliver(
+                        originator = origin.ifBlank { "UNKNOWN" },
+                        body = body,
+                        subscriptionId = subId,
+                        rawPduHex = hex
+                    )
+
+                    if (isDefaultSmsApp(context)) {
+                        runCatching {
+                            val values = ContentValues().apply {
+                                put(Telephony.Sms.ADDRESS, origin)
+                                put(Telephony.Sms.BODY, body)
+                                put(Telephony.Sms.DATE, ts)
+                                put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
+                                put(Telephony.Sms.READ, 0)
+                                if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+                            }
+                            context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+                        }
+                    }
                 }
+            } finally {
+                pendingResult.finish()
             }
-        }
+        }.start()
     }
 
-    private fun isDefaultSmsApp(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    private fun isDefaultSmsApp(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
         } else {
             Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
         }
-    }
 }

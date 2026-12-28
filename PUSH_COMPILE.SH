@@ -29,11 +29,33 @@ if [[ "$LAST_VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   SUGGESTED_NEXT="v${MAJOR}.${MINOR}.$((PATCH + 1))"
 fi
 
+print_changed_files() {
+  if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+    echo "Changed files (initial commit / untracked):"
+    git status --short || true
+    return
+  fi
+
+  local changes
+  changes="$(git status --porcelain=v1)"
+  if [ -z "$changes" ]; then
+    echo "Changed files: none (working tree clean)"
+    return
+  fi
+
+  echo "Changed files in working tree:"
+  git status --short
+  echo "Diff summary vs HEAD:"
+  git diff --stat HEAD 2>/dev/null || true
+}
+
 echo "========================================"
 echo "  Ultimate Messaging — Push & Release"
 echo "  Repo:         $REPO_SLUG"
 echo "  Last version: $LAST_VERSION"
 echo "========================================"
+print_changed_files
+echo "----------------------------------------"
 echo "What would you like to do?"
 echo "  1) Commit & push to main (auto-triggers push CI)"
 echo "  2) Commit, push & create NEW GitHub Release (single release CI)"
@@ -75,7 +97,11 @@ if [ "$DO_COMMIT" = true ]; then
   if git diff --cached --quiet; then
     echo "No new changes to commit."
   else
+    echo "Staged files:"
+    git diff --cached --name-status
     git commit -m "$COMMIT_MSG"
+    echo "Committed files:"
+    git show --stat --oneline HEAD
   fi
 fi
 
