@@ -29,10 +29,27 @@ internal object PduCommon {
         "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "ä", "ö", "ñ", "ü", "à"
     )
 
-    private val GSM7_EXT = mapOf(
+    private val GSM7_EXT_DEFAULT = mapOf(
         0x0A to "\u000C", 0x14 to "^", 0x28 to "{", 0x29 to "}",
         0x2F to "\\", 0x3C to "[", 0x3D to "~", 0x3E to "]",
         0x40 to "|", 0x65 to "€"
+    )
+
+    // 3GPP TS 23.038 National Language Single Shift subsets (commonly encountered IDs)
+    private val SINGLE_SHIFT_TABLES: Map<Int, Map<Int, String>> = mapOf(
+        0x01 to GSM7_EXT_DEFAULT + mapOf( // Turkish single shift
+            0x47 to "Ğ", 0x49 to "İ", 0x53 to "Ş", 0x63 to "ç", 0x67 to "ğ", 0x69 to "ı", 0x73 to "ş"
+        ),
+        0x02 to GSM7_EXT_DEFAULT + mapOf( // Spanish single shift
+            0x09 to "ç", 0x41 to "Á", 0x49 to "Í", 0x4F to "Ó", 0x55 to "Ú",
+            0x61 to "á", 0x69 to "í", 0x6F to "ó", 0x75 to "ú"
+        ),
+        0x03 to GSM7_EXT_DEFAULT + mapOf( // Portuguese single shift
+            0x05 to "ê", 0x09 to "ç", 0x0B to "Ô", 0x0C to "ô", 0x0E to "Á", 0x0F to "á",
+            0x12 to "Φ", 0x13 to "Γ", 0x14 to "^", 0x15 to "Ω", 0x16 to "Π", 0x17 to "Ψ",
+            0x18 to "Σ", 0x19 to "Θ", 0x1F to "Ê", 0x24 to "Ã", 0x25 to "Õ", 0x41 to "Â",
+            0x49 to "Í", 0x4F to "Ó", 0x55 to "Ú", 0x61 to "â", 0x69 to "í", 0x6F to "ó", 0x75 to "ú"
+        )
     )
 
     fun cleanHex(rawInput: String): String =
@@ -52,21 +69,27 @@ internal object PduCommon {
         return if (s < e) cleanHex.substring(s, e) else ""
     }
 
+    fun udhSeptetSkip(udhlBytes: Int): Int {
+        val totalBits = (1 + udhlBytes.coerceAtLeast(0)) * 8
+        return (totalBits + 6) / 7
+    }
+
     fun unpackSeptets(bytes: List<Byte>, skipSeptets: Int = 0, maxSeptets: Int = Int.MAX_VALUE): List<Int> {
         if (bytes.isEmpty() || maxSeptets <= 0) return emptyList()
         val septets = mutableListOf<Int>()
         var carry = 0
         var carryBits = 0
+        val target = skipSeptets.coerceAtLeast(0).toLong() + maxSeptets.toLong()
         for (b in bytes) {
             val v = b.toInt() and 0xFF
             val code = ((v shl carryBits) or carry) and 0x7F
             septets += code
-            if (septets.size >= skipSeptets + maxSeptets) break
+            if (septets.size >= target) break
             carry = v ushr (7 - carryBits)
             carryBits++
             if (carryBits == 7) {
                 septets += carry and 0x7F
-                if (septets.size >= skipSeptets + maxSeptets) break
+                if (septets.size >= target) break
                 carry = 0
                 carryBits = 0
             }
@@ -93,14 +116,20 @@ internal object PduCommon {
         return out.toByteArray()
     }
 
-    fun decodeGsm7Septets(bytes: List<Byte>, skipSeptets: Int = 0, maxChars: Int = Int.MAX_VALUE): String {
+    fun decodeGsm7Septets(
+        bytes: List<Byte>,
+        skipSeptets: Int = 0,
+        maxChars: Int = Int.MAX_VALUE,
+        singleShiftId: Int? = null
+    ): String {
         val septets = unpackSeptets(bytes, skipSeptets = skipSeptets, maxSeptets = maxChars * 2)
+        val extTable = SINGLE_SHIFT_TABLES[singleShiftId] ?: GSM7_EXT_DEFAULT
         val sb = StringBuilder()
         var escaped = false
         for (s in septets) {
             if (sb.length >= maxChars) break
             if (escaped) {
-                sb.append(GSM7_EXT[s] ?: "?")
+                sb.append(extTable[s] ?: GSM7_EXT_DEFAULT[s] ?: "?")
                 escaped = false
             } else if (s == 0x1B) {
                 escaped = true

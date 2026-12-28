@@ -81,6 +81,7 @@ object SmsDeliverDecoder {
         )
         var udhSummary: String? = null
         var payloadStart = 0
+        var singleShiftId: Int? = null
         if (tpUdhi && udBytes.isNotEmpty()) {
             val udhl = udBytes[0].toInt() and 0xFF
             val udhEnd = (1 + udhl).coerceAtMost(udBytes.size)
@@ -125,7 +126,9 @@ object SmsDeliverDecoder {
                         ies += "Lang-Lock"
                     }
                     0x25 -> {
-                        meta["langSingleShift"] = (udBytes.getOrNull(dStart)?.toInt()?.and(0xFF) ?: 0).toString()
+                        val id = udBytes.getOrNull(dStart)?.toInt()?.and(0xFF) ?: 0
+                        singleShiftId = id
+                        meta["langSingleShift"] = id.toString()
                         ies += "Lang-Single"
                     }
                     else -> ies += "IE-0x%02X".format(iei)
@@ -138,6 +141,12 @@ object SmsDeliverDecoder {
         if (payloadBytes.isNotEmpty()) {
             meta["udPayloadHex"] = PduCommon.bytesToHex(payloadBytes.toByteArray())
         }
+
+        val alphabet = (dcs ushr 2) and 0x03
+        val textPreview = if (alphabet == 0 && udBytes.isNotEmpty()) {
+            val skip = if (tpUdhi) PduCommon.udhSeptetSkip(udBytes[0].toInt() and 0xFF) else 0
+            PduCommon.decodeGsm7Septets(udBytes, skipSeptets = skip, maxChars = 160, singleShiftId = singleShiftId)
+        } else null
 
         val tpMtiRange = tpIdx.coerceAtMost(bytes.size) until (tpIdx + 1).coerceAtMost(bytes.size)
         val tpPidRange = pidIdx.coerceAtMost(bytes.size) until (pidIdx + 1).coerceAtMost(bytes.size)
@@ -182,6 +191,7 @@ object SmsDeliverDecoder {
             add(PduSection("TP-DCS", PduCommon.describeDcsDetailed(dcs), PduSectionColor.BLUE))
             add(PduSection("TP-SCTS", scts, PduSectionColor.CYAN))
             udhSummary?.let { add(PduSection("TP-UDH", it, PduSectionColor.AMBER)) }
+            textPreview?.let { add(PduSection("TP-UD-Text", it, PduSectionColor.EMERALD)) }
             add(PduSection("TP-UDL/UD", "UDL=$udl • ${payloadBytes.size}B", PduSectionColor.EMERALD))
         }
 

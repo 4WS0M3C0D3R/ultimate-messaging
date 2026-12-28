@@ -2,6 +2,13 @@ package com.ultimate.messaging.pdu
 
 import kotlin.math.ln
 
+data class MultipartPart(
+    val index: Int,
+    val headerRange: IntRange,
+    val bodyRange: IntRange,
+    val sizeBytes: Int
+)
+
 data class MmsDecodeResult(
     val rawHex: String,
     val format: String,
@@ -13,10 +20,21 @@ data class MmsDecodeResult(
     val candidates: List<String> = emptyList(),
     val metadata: Map<String, String> = emptyMap(),
     val innerDecode: MmsDecodeResult? = null,
-    val ranges: Map<String, IntRange> = emptyMap()
+    val ranges: Map<String, IntRange> = emptyMap(),
+    val multipartParts: List<MultipartPart> = emptyList()
 )
 
 object MmsHeaderDecoder {
+
+    private const val MAX_RECURSION_DEPTH = 2
+    private const val MAX_UINTVAR_BYTES = 4
+    private const val MAX_MULTIPART_ENTRIES = 16
+
+    private fun safeRange(start: Int, endExclusive: Int): IntRange {
+        val s = start.coerceAtLeast(0)
+        val e = endExclusive.coerceAtLeast(s)
+        return if (s < e) s until e else IntRange.EMPTY
+    }
 
     private data class CandidateMatch(
         val score: Int,
@@ -266,7 +284,7 @@ object MmsHeaderDecoder {
             sections = listOf(PduSection("Magic", note, PduSectionColor.CYAN)),
             slices = mapOf("Magic" to PduCommon.sliceHex(cleanHex, baseOffset, baseOffset + 4)),
             metadata = mapOf("sizeBytes" to bytes.size.toString()),
-            ranges = mapOf("Magic" to baseOffset until (baseOffset + 4))
+            ranges = mapOf("Magic" to safeRange(baseOffset, baseOffset + 4))
         )
     }
 
@@ -346,7 +364,7 @@ object MmsHeaderDecoder {
                     sections = sections,
                     slices = mapOf("TP-MTI" to PduCommon.sliceHex(cleanHex, tpOffset, tpOffset + 1)),
                     payloadOffsetBytes = tpOffset,
-                    ranges = mapOf("TP-MTI" to tpOffset until (tpOffset + 1))
+                    ranges = mapOf("TP-MTI" to safeRange(tpOffset, tpOffset + 1))
                 )
             }
             else -> null
@@ -419,12 +437,12 @@ object MmsHeaderDecoder {
             put("TP-UDL", PduCommon.sliceHex(cleanHex, tpOffset + udlIdx, tpOffset + udlIdx + 1))
         }
         val ranges = linkedMapOf<String, IntRange>().apply {
-            if (scHex != null) put("SMSC", baseOffset until tpOffset)
-            put("TP-MTI", tpOffset until (tpOffset + 1))
-            put("TP-OA", (tpOffset + 1) until (tpOffset + 2 + oaOctets))
-            put("TP-PID", (tpOffset + pidIdx) until (tpOffset + pidIdx + 1))
-            put("TP-DCS", (tpOffset + pidIdx + 1) until (tpOffset + pidIdx + 2))
-            put("TP-UDL", (tpOffset + udlIdx) until (tpOffset + udlIdx + 1))
+            if (scHex != null) put("SMSC", safeRange(baseOffset, tpOffset))
+            put("TP-MTI", safeRange(tpOffset, tpOffset + 1))
+            put("TP-OA", safeRange(tpOffset + 1, tpOffset + 2 + oaOctets))
+            put("TP-PID", safeRange(tpOffset + pidIdx, tpOffset + pidIdx + 1))
+            put("TP-DCS", safeRange(tpOffset + pidIdx + 1, tpOffset + pidIdx + 2))
+            put("TP-UDL", safeRange(tpOffset + udlIdx, tpOffset + udlIdx + 1))
         }
 
         val warnings = mutableListOf<String>()
@@ -510,19 +528,19 @@ object MmsHeaderDecoder {
             udInfo.udhSummary?.let { add(PduSection("TP-UDH", it, PduSectionColor.AMBER)) }
             udInfo.textPreview?.let { add(PduSection("TP-UD-Text", it, PduSectionColor.EMERALD)) }
         }
-        val slices = mapOf(
+        val slices: Map<String, String> = mapOf(
             "TP-MTI" to PduCommon.sliceHex(cleanHex, tpOffset, tpOffset + 1),
             "TP-MR" to PduCommon.sliceHex(cleanHex, tpOffset + 1, tpOffset + 2),
             "TP-DA" to PduCommon.sliceHex(cleanHex, tpOffset + 2, tpOffset + 3 + daOctets),
             "TP-PID" to PduCommon.sliceHex(cleanHex, tpOffset + pidIdx, tpOffset + pidIdx + 1),
             "TP-DCS" to PduCommon.sliceHex(cleanHex, tpOffset + pidIdx + 1, tpOffset + pidIdx + 2)
         )
-        val ranges = mapOf(
-            "TP-MTI" to tpOffset until (tpOffset + 1),
-            "TP-MR" to (tpOffset + 1) until (tpOffset + 2),
-            "TP-DA" to (tpOffset + 2) until (tpOffset + 3 + daOctets),
-            "TP-PID" to (tpOffset + pidIdx) until (tpOffset + pidIdx + 1),
-            "TP-DCS" to (tpOffset + pidIdx + 1) until (tpOffset + pidIdx + 2)
+        val ranges: Map<String, IntRange> = mapOf(
+            "TP-MTI" to safeRange(tpOffset, tpOffset + 1),
+            "TP-MR" to safeRange(tpOffset + 1, tpOffset + 2),
+            "TP-DA" to safeRange(tpOffset + 2, tpOffset + 3 + daOctets),
+            "TP-PID" to safeRange(tpOffset + pidIdx, tpOffset + pidIdx + 1),
+            "TP-DCS" to safeRange(tpOffset + pidIdx + 1, tpOffset + pidIdx + 2)
         )
         val meta = buildMap {
             putAll(udInfo.udhMetadata)
@@ -568,6 +586,7 @@ object MmsHeaderDecoder {
         var udhMeta: Map<String, String> = emptyMap()
         var payloadStart = udStart
         var septetSkip = 0
+        var singleShiftId: Int? = null
         val warnings = mutableListOf<String>()
 
         if (udhi) {
@@ -576,9 +595,9 @@ object MmsHeaderDecoder {
             val parsed = parseUdh(bytes, udStart)
             udhSummary = parsed.first
             udhMeta = parsed.second
+            singleShiftId = parsed.second["langSingleShift"]?.toIntOrNull()
             payloadStart = udhEnd
-            val totalBits = (1 + udhl) * 8
-            septetSkip = (totalBits + 6) / 7
+            septetSkip = PduCommon.udhSeptetSkip(udhl)
         }
 
         if (payloadStart >= bytes.size) return UserDataInfo(udhSummary, null, null, udhMeta, "", warnings)
@@ -589,7 +608,12 @@ object MmsHeaderDecoder {
         val textPreview = when (alphabet) {
             0x00 -> {
                 if (udhi) {
-                    PduCommon.decodeGsm7Septets(bytes.copyOfRange(udStart, bytes.size).toList(), septetSkip, maxChars = 160)
+                    PduCommon.decodeGsm7Septets(
+                        bytes.copyOfRange(udStart, bytes.size).toList(),
+                        skipSeptets = septetSkip,
+                        maxChars = 160,
+                        singleShiftId = singleShiftId
+                    )
                 } else {
                     PduCommon.decodeGsm7Septets(payload.toList(), skipSeptets = 0, maxChars = 160)
                 }
@@ -598,7 +622,7 @@ object MmsHeaderDecoder {
             else -> null
         }
 
-        val inner = if (depth < 2 && payload.size >= 4) {
+        val inner = if (depth < MAX_RECURSION_DEPTH && payload.size >= 4) {
             val candidate = decodeHexInternal(
                 rawInput = payloadHex,
                 allowCustomTags = allowCustomTags,
@@ -643,8 +667,14 @@ object MmsHeaderDecoder {
                 }
                 0x04 -> "Port-8bit"
                 0x05 -> "Port-16bit"
-                0x24 -> "Wireless-Ctrl"
-                0x25 -> "SMSC-Ctrl"
+                0x24 -> {
+                    meta["langLockShift"] = (bytes.getOrNull(dStart)?.toInt()?.and(0xFF) ?: 0).toString()
+                    "Wireless-Ctrl"
+                }
+                0x25 -> {
+                    meta["langSingleShift"] = (bytes.getOrNull(dStart)?.toInt()?.and(0xFF) ?: 0).toString()
+                    "SMSC-Ctrl"
+                }
                 else -> "IE-0x%02X".format(iei)
             }
             ies += "$name(${len}B)"
@@ -666,7 +696,7 @@ object MmsHeaderDecoder {
                 PduSection("CBS-Page", "0x%02X".format(bytes[5].toInt() and 0xFF), PduSectionColor.AMBER)
             ),
             slices = mapOf("CBS-MsgID" to PduCommon.sliceHex(cleanHex, baseOffset, baseOffset + 2)),
-            ranges = mapOf("CBS-MsgID" to baseOffset until (baseOffset + 2))
+            ranges = mapOf("CBS-MsgID" to safeRange(baseOffset, baseOffset + 2))
         )
     }
 
@@ -681,7 +711,7 @@ object MmsHeaderDecoder {
                 warnings = listOf("Low-confidence 3GPP2/CDMA TLV heuristic."),
                 sections = listOf(PduSection("TS-ID", "0x%02X".format(tsId), PduSectionColor.BLUE)),
                 slices = mapOf("TS-ID" to PduCommon.sliceHex(cleanHex, baseOffset, baseOffset + 1)),
-                ranges = mapOf("TS-ID" to baseOffset until (baseOffset + 1))
+                ranges = mapOf("TS-ID" to safeRange(baseOffset, baseOffset + 1))
             )
         }
         return null
@@ -785,7 +815,7 @@ object MmsHeaderDecoder {
             val unique = if (slices.containsKey(label)) "${label}_${dupCounter++}" else label
             sections.add(PduSection(label = unique, value = value, color = color))
             slices[unique] = sliceHex(start, endExclusive)
-            ranges[unique] = (baseOffset + start) until (baseOffset + endExclusive)
+            ranges[unique] = safeRange(baseOffset + start, baseOffset + endExclusive)
         }
 
         var i = 0
@@ -983,6 +1013,7 @@ object MmsHeaderDecoder {
         val slices = linkedMapOf<String, String>()
         val ranges = linkedMapOf<String, IntRange>()
         val warnings = prefixWarnings.toMutableList()
+        var partsList: List<MultipartPart> = emptyList()
         var i = 0
         var dupCounter = 1
 
@@ -993,7 +1024,7 @@ object MmsHeaderDecoder {
             val unique = if (slices.containsKey(label)) "${label}_${dupCounter++}" else label
             sections.add(PduSection(label = unique, value = value, color = color))
             slices[unique] = sliceHex(start, endExclusive)
-            ranges[unique] = (baseOffset + start) until (baseOffset + endExclusive)
+            ranges[unique] = safeRange(baseOffset + start, baseOffset + endExclusive)
         }
 
         while (i < bytes.size) {
@@ -1091,9 +1122,10 @@ object MmsHeaderDecoder {
                     i = nextIdx
                     addField("Content-Type", ct.ifEmpty { "(binary/multipart)" }, start, i, PduSectionColor.EMERALD)
                     if (i < bytes.size) {
-                        val partSummary = walkBoundedMultipart(bytes, i)
-                        if (partSummary != null) {
-                            addField("Multipart", partSummary, i, bytes.size, PduSectionColor.AMBER)
+                        val parsedMultipart = walkBoundedMultipart(bytes, i, baseOffset)
+                        if (parsedMultipart != null) {
+                            partsList = parsedMultipart.parts
+                            addField("Multipart", parsedMultipart.summary, i, bytes.size, PduSectionColor.AMBER)
                             break
                         }
                     }
@@ -1129,7 +1161,8 @@ object MmsHeaderDecoder {
             slices = slices,
             payloadOffsetBytes = baseOffset,
             metadata = extraMeta,
-            ranges = ranges
+            ranges = ranges,
+            multipartParts = partsList
         )
     }
 
@@ -1180,22 +1213,35 @@ object MmsHeaderDecoder {
         return nul.text to nul.nextIndex
     }
 
-    private fun walkBoundedMultipart(bytes: ByteArray, start: Int): String? {
+    private data class MultipartWalkResult(
+        val summary: String,
+        val parts: List<MultipartPart>
+    )
+
+    private fun walkBoundedMultipart(bytes: ByteArray, start: Int, baseOffset: Int): MultipartWalkResult? {
         if (start + 2 >= bytes.size) return null
         val (nEntries, afterEntries) = readUintVar(bytes, start)
-        if (nEntries !in 1..16) return null
+        if (nEntries !in 1..MAX_MULTIPART_ENTRIES) return null
         var p = afterEntries
-        val parts = mutableListOf<String>()
+        val labels = mutableListOf<String>()
+        val parts = mutableListOf<MultipartPart>()
         for (idx in 0 until nEntries) {
             if (p + 2 >= bytes.size) break
             val (hdrLen, hStart) = readUintVar(bytes, p)
             val (dataLen, dStart) = readUintVar(bytes, hStart)
+            val hdrEnd = (hStart + hdrLen).coerceAtMost(bytes.size)
             val end = dStart + dataLen
             if (hdrLen < 0 || dataLen < 0 || end > bytes.size) break
-            parts += "part#$idx(${dataLen}B)"
+            labels += "part#$idx(${dataLen}B)"
+            parts += MultipartPart(
+                index = idx,
+                headerRange = safeRange(baseOffset + hStart, baseOffset + hdrEnd),
+                bodyRange = safeRange(baseOffset + dStart, baseOffset + end),
+                sizeBytes = dataLen
+            )
             p = end
         }
-        return if (parts.isEmpty()) null else "entries=$nEntries [${parts.joinToString(", ")}]"
+        return if (parts.isEmpty()) null else MultipartWalkResult("entries=$nEntries [${labels.joinToString(", ")}]", parts)
     }
 
     private fun tryDecodeTextProbe(cleanHex: String, bytes: ByteArray, baseOffset: Int): MmsDecodeResult? {
@@ -1220,7 +1266,7 @@ object MmsHeaderDecoder {
             warnings = listOf("Decoded as text probe; no binary header matched."),
             sections = listOf(PduSection("Text", text.take(160), PduSectionColor.EMERALD)),
             slices = mapOf("Text" to cleanHex),
-            ranges = mapOf("Text" to baseOffset until (baseOffset + bytes.size))
+            ranges = mapOf("Text" to safeRange(baseOffset, baseOffset + bytes.size))
         )
     }
 
@@ -1233,7 +1279,7 @@ object MmsHeaderDecoder {
             sections = listOf(PduSection("RAW_BINARY", cleanHex, PduSectionColor.MUTED)),
             slices = mapOf("RAW_BINARY" to cleanHex),
             metadata = mapOf("entropy" to "%.2f".format(entropy)),
-            ranges = mapOf("RAW_BINARY" to baseOffset until (baseOffset + bytes.size))
+            ranges = mapOf("RAW_BINARY" to safeRange(baseOffset, baseOffset + bytes.size))
         )
     }
 
@@ -1265,7 +1311,7 @@ object MmsHeaderDecoder {
         var i = start
         var value = 0
         var steps = 0
-        while (i < bytes.size && steps < 4) {
+        while (i < bytes.size && steps < MAX_UINTVAR_BYTES) {
             val b = bytes[i].toInt() and 0xFF
             value = (value shl 7) or (b and 0x7F)
             i++
