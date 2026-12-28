@@ -72,6 +72,7 @@ import com.ultimate.messaging.pdu.PduSection
 import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.SmsDeliverDecoder
 import com.ultimate.messaging.pdu.StatusReportDecoder
+import com.ultimate.messaging.pdu.MmsHeaderDecoder
 import kotlinx.coroutines.delay
 
 private enum class ExportFormat { TSV, JSON }
@@ -551,11 +552,25 @@ private fun formatSmsJson(item: CapturedSmsDeliver): String {
     return "{\"kind\":\"SMS_DELIVER\",\"id\":${item.id},\"timestampMs\":${item.timestampMs},\"origin\":${escapeJson(item.originator)},\"subId\":${item.subscriptionId},\"pduBytes\":${item.rawPduHex.length / 2},\"encodingHint\":${escapeJson(t.encodingHint)},\"segmentEstimate\":${t.segmentEstimate},\"body\":${escapeJson(item.body)},\"pdu\":${escapeJson(d.rawHex)},\"fields\":$fieldsJson}"
 }
 
-private fun formatMmsTsv(ev: CapturedMmsEvent): String =
-    "MMS\t${ev.id}\t${ev.messageType}\t${ev.transactionId}\t${ev.from}\t${ev.sizeBytes}\t${ev.contentLocation}\t${ev.rawHex}"
+private fun formatMmsTsv(ev: CapturedMmsEvent): String = buildString {
+    appendLine("MMS | ${ev.messageType} | ${ev.sizeBytes}B | TxID:${ev.transactionId} | From:${ev.from}")
+    if (ev.contentLocation.isNotBlank()) appendLine("X-Mms-Content-Location\tURI\t${ev.contentLocation}")
+    if (ev.rawHex.isNotBlank()) {
+        val d = MmsHeaderDecoder.decodeHex(ev.rawHex)
+        d.sections.forEach { sec ->
+            appendLine("${sec.label}\t${d.slices[sec.label].orEmpty()}\t${sec.value}")
+        }
+        append("RAW_HEX\t${d.rawHex}")
+    }
+}
 
-private fun formatMmsJson(ev: CapturedMmsEvent): String =
-    "{\"kind\":\"MMS\",\"id\":${ev.id},\"timestampMs\":${ev.timestampMs},\"type\":${escapeJson(ev.messageType)},\"txId\":${escapeJson(ev.transactionId)},\"from\":${escapeJson(ev.from)},\"size\":${ev.sizeBytes},\"url\":${escapeJson(ev.contentLocation)},\"rawHex\":${escapeJson(ev.rawHex)}}"
+private fun formatMmsJson(ev: CapturedMmsEvent): String {
+    val decoded = if (ev.rawHex.isNotBlank()) MmsHeaderDecoder.decodeHex(ev.rawHex) else null
+    val fieldsJson = decoded?.sections?.joinToString(prefix = "[", postfix = "]") { sec ->
+        "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(decoded.slices[sec.label].orEmpty())},\"value\":${escapeJson(sec.value)}}"
+    } ?: "[]"
+    return "{\"kind\":\"MMS\",\"id\":${ev.id},\"timestampMs\":${ev.timestampMs},\"type\":${escapeJson(ev.messageType)},\"txId\":${escapeJson(ev.transactionId)},\"from\":${escapeJson(ev.from)},\"size\":${ev.sizeBytes},\"url\":${escapeJson(ev.contentLocation)},\"rawHex\":${escapeJson(ev.rawHex)},\"fields\":$fieldsJson}"
+}
 
 private fun formatUnifiedTsv(item: UnifiedLabItem): String = when (item) {
     is UnifiedLabItem.Sr -> formatSrTsv(item.record)
@@ -1016,14 +1031,41 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
 
                 is UnifiedLabItem.Mms -> {
                     val ev = item.event
-                    val mmsRows = remember(ev) {
+                    val decodedMms = remember(ev.rawHex) {
+                        if (ev.rawHex.isNotBlank() && decodedMms != null) {
+                            Text(
+                                buildColorCodedHex(decodedMms.rawHex, decodedMms.sections, decodedMms.slices),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.clickable { triggerCopy("$cardKey:hex", "MMS HEX", ev.rawHex) }
+                            )
+                        }
+                    }
+                    val mmsRows = remember(ev, decodedMms) {
                         buildList {
-                            add(PduRowData("X-Mms-Message-Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA, PduFieldCatalog.incomingMmsSpecs[0]))
-                            add(PduRowData("X-Mms-Transaction-Id", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE, PduFieldCatalog.incomingMmsSpecs[1]))
-                            add(PduRowData("From", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER, PduFieldCatalog.incomingMmsSpecs[3]))
-                            add(PduRowData("X-Mms-Message-Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD, PduFieldCatalog.incomingMmsSpecs[4]))
-                            if (ev.contentLocation.isNotBlank()) {
-                                add(PduRowData("X-Mms-Content-Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON, PduFieldCatalog.incomingMmsSpecs[5]))
+                            if (decodedMms != null && decodedMms.sections.isNotEmpty()) {
+                                decodedMms.sections.forEach { sec ->
+                                    val slice = decodedMms.slices[sec.label].orEmpty().ifBlank { "—" }
+                                    val spec = PduFieldCatalog.incomingMmsSpecs.firstOrNull { it.key == sec.label }
+                                        ?: PduFieldSpec(
+                                            key = sec.label,
+                                            title = sec.label,
+                                            hexSlice = slice,
+                                            sampleValue = sec.value.take(32),
+                                            description = "Decoded from raw MMS/WAP-WSP header bytes.",
+                                            specRef = "OMA-WAP-209 / WSP",
+                                            color = sec.color
+                                        )
+                                    add(PduRowData(sec.label, slice, sec.value, sec.color, spec))
+                                }
+                            } else {
+                                add(PduRowData("X-Mms-Message-Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA, PduFieldCatalog.incomingMmsSpecs[0]))
+                                add(PduRowData("X-Mms-Transaction-Id", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE, PduFieldCatalog.incomingMmsSpecs[1]))
+                                add(PduRowData("From", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER, PduFieldCatalog.incomingMmsSpecs[3]))
+                                add(PduRowData("X-Mms-Message-Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD, PduFieldCatalog.incomingMmsSpecs[4]))
+                                if (ev.contentLocation.isNotBlank()) {
+                                    add(PduRowData("X-Mms-Content-Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON, PduFieldCatalog.incomingMmsSpecs[5]))
+                                }
                             }
                         }
                     }

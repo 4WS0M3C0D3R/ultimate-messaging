@@ -9,27 +9,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import com.ultimate.messaging.about.ApkDownloadService
-import com.ultimate.messaging.about.UpdateNotifier
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,9 +35,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,33 +58,45 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import com.ultimate.messaging.about.AboutUpdatesScreen
+import com.ultimate.messaging.about.ApkDownloadService
+import com.ultimate.messaging.about.UpdateNotifier
+import com.ultimate.messaging.call.CallLabScreen
 import com.ultimate.messaging.lab.DeliveryLabScreen
 import com.ultimate.messaging.messages.MessagesScreen
+import com.ultimate.messaging.pdu.DeliveryLabPersistence
 import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.privileged.PrivilegedModuleScreen
-import com.ultimate.messaging.specialsms.SpecialSmsScreen
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
+import com.ultimate.messaging.specialsms.SpecialSmsCallbackReceiver
+import com.ultimate.messaging.specialsms.SpecialSmsScreen
 import com.ultimate.messaging.ui.UltimateTheme
-import com.ultimate.messaging.pdu.DeliveryLabPersistence
-import com.ultimate.messaging.call.CallLabScreen
-import androidx.compose.material.icons.rounded.Call
 
 class MainActivity : AppCompatActivity() {
     internal val tabRequestState = mutableStateOf(false)
+    internal val selectedTabState = mutableIntStateOf(0)
+    internal val labSubTabState = mutableIntStateOf(0)
+    private var specialSmsReceiver: SpecialSmsCallbackReceiver? = null
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_ABOUT_TAB, false)) {
+            selectedTabState.intValue = 4
             tabRequestState.value = true
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            selectedTabState.intValue = savedInstanceState.getInt("selected_tab", 0)
+            labSubTabState.intValue = savedInstanceState.getInt("lab_sub_tab", 0)
+        } else if (intent?.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_ABOUT_TAB, false) == true) {
+            selectedTabState.intValue = 4
+        }
+
         DeliveryLabPersistence.init(applicationContext)
         UpdateNotifier.ensureChannel(applicationContext)
         UpdateNotifier.syncPendingFromPrefs(applicationContext)
@@ -140,11 +153,39 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     UltimateMessagingShell(
                         palette = palette,
-                        onPaletteChange = { palette = it }
+                        onPaletteChange = { palette = it },
+                        selectedTab = selectedTabState.intValue,
+                        onSelectTab = { selectedTabState.intValue = it },
+                        labSubTab = labSubTabState.intValue,
+                        onSelectLabSubTab = { labSubTabState.intValue = it }
                     )
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (specialSmsReceiver == null) {
+            specialSmsReceiver = SpecialSmsCallbackReceiver.register(this)
+        }
+    }
+
+    override fun onStop() {
+        specialSmsReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        specialSmsReceiver = null
+        super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("selected_tab", selectedTabState.intValue)
+        outState.putInt("lab_sub_tab", labSubTabState.intValue)
+        super.onSaveInstanceState(outState)
     }
 }
 
@@ -230,7 +271,6 @@ private fun LockGateScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Rounded.Fingerprint, contentDescription = null)
-                    //Text("Unlock with Fingerprint / Face", modifier = Modifier.padding(start = 8.dp))
                 }
             }
 
@@ -258,7 +298,6 @@ private fun LockGateScreen(
                         totpInput = it
                         errorText = null
                     },
-                    //label = { Text("6-Digit 2FA Code (or Backup ${SecurityManager.BACKUP_TOTP_CODE})") },
                     label = { Text("6-Digit 2FA Code (or Backup Code)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -287,7 +326,6 @@ private fun LockGateScreen(
                     }
 
                     if (SecurityManager.isLockedOut(context)) {
-                        //errorText = "Too many failed attempts. Wait 30s or enter backup code ${SecurityManager.BACKUP_TOTP_CODE}."
                         errorText = "Too many failed attempts. Wait 30s or enter backup code."
                         return@Button
                     }
@@ -306,10 +344,8 @@ private fun LockGateScreen(
                         onUnlocked()
                     } else {
                         errorText = if (SecurityManager.isLockedOut(context)) {
-                            //"Locked out for 30s (backup TOTP: ${SecurityManager.BACKUP_TOTP_CODE})."
                             "Locked out for 30s (Use backup code)."
                         } else {
-                            //"Invalid credential or 2FA code (backup: ${SecurityManager.BACKUP_TOTP_CODE})."
                             "Invalid credential or 2FA code (Use backup code)."
                         }
                     }
@@ -325,20 +361,19 @@ private fun LockGateScreen(
 @Composable
 private fun UltimateMessagingShell(
     palette: ThemePalette,
-    onPaletteChange: (ThemePalette) -> Unit
+    onPaletteChange: (ThemePalette) -> Unit,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    labSubTab: Int,
+    onSelectLabSubTab: (Int) -> Unit
 ) {
     val context = LocalContext.current
     val activity = LocalContext.current as? MainActivity
     val availableUpdate by UpdateNotifier.availableUpdate.collectAsState()
-    var selectedTab by remember {
-        mutableIntStateOf(
-            if (activity?.intent?.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_ABOUT_TAB, false) == true) 4 else 0
-        )
-    }
 
     LaunchedEffect(activity?.tabRequestState?.value) {
         if (activity?.tabRequestState?.value == true) {
-            selectedTab = 4
+            onSelectTab(4)
             activity.tabRequestState.value = false
         }
     }
@@ -382,7 +417,7 @@ private fun UltimateMessagingShell(
                     }
                     TextButton(onClick = {
                         UpdateNotifier.dismissPopup(context, clearPending = true)
-                        selectedTab = 4
+                        onSelectTab(4)
                     }) {
                         Text("Details")
                     }
@@ -405,7 +440,7 @@ private fun UltimateMessagingShell(
                 tabs.forEach { (label, icon, idx) ->
                     NavigationBarItem(
                         selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
+                        onClick = { onSelectTab(idx) },
                         icon = { Icon(icon, contentDescription = label) },
                         label = { Text(label) }
                     )
@@ -415,7 +450,11 @@ private fun UltimateMessagingShell(
     ) { innerPadding ->
         when (selectedTab) {
             0 -> MessagesScreen(modifier = Modifier.padding(innerPadding))
-            1 -> LabHubScreen(modifier = Modifier.padding(innerPadding))
+            1 -> LabHubScreen(
+                modifier = Modifier.padding(innerPadding),
+                subTab = labSubTab,
+                onSelectSubTab = onSelectLabSubTab
+            )
             2 -> CallLabScreen(modifier = Modifier.padding(innerPadding))
             3 -> PrivilegedModuleScreen(modifier = Modifier.padding(innerPadding))
             else -> AboutUpdatesScreen(
@@ -430,19 +469,21 @@ private fun UltimateMessagingShell(
 }
 
 @Composable
-private fun LabHubScreen(modifier: Modifier = Modifier) {
-    var subTab by remember { mutableIntStateOf(0) }
-
+private fun LabHubScreen(
+    modifier: Modifier = Modifier,
+    subTab: Int,
+    onSelectSubTab: (Int) -> Unit
+) {
     Column(modifier = modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = subTab) {
             Tab(
                 selected = subTab == 0,
-                onClick = { subTab = 0 },
+                onClick = { onSelectSubTab(0) },
                 text = { Text("Delivery Lab") }
             )
             Tab(
                 selected = subTab == 1,
-                onClick = { subTab = 1 },
+                onClick = { onSelectSubTab(1) },
                 text = { Text("Special SMS") }
             )
         }
