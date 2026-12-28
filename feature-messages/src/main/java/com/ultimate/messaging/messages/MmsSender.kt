@@ -13,6 +13,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 object MmsSender {
     const val DEFAULT_MAX_TOTAL_BYTES = 1_048_576L // 1 MB budget
@@ -78,6 +79,7 @@ object MmsSender {
             pduFile
         )
 
+        val attemptId = UUID.randomUUID().toString()
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         } else {
@@ -88,6 +90,7 @@ object MmsSender {
             ((System.currentTimeMillis() xor destination.hashCode().toLong()) and 0x3FFFFFFF).toInt(),
             Intent(context, SmsStatusReceiver::class.java).apply {
                 action = "com.ultimate.messaging.MMS_SENT"
+                putExtra("attempt_id", attemptId)
                 putExtra("dest", destination.trim())
                 putExtra("body", body)
                 putExtra("outbox_mms_id", outboxId)
