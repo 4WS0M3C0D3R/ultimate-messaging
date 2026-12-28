@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.provider.Telephony
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +16,21 @@ enum class TrashSortOrder(val label: String) {
     DATE("Msg Date"),
     SIZE("Size")
 }
+
+data class MmsAttachment(
+    val uri: Uri,
+    val mimeType: String,
+    val displayName: String,
+    val sizeBytes: Long
+)
+
+data class MmsPartInfo(
+    val id: Long,
+    val contentType: String,
+    val name: String,
+    val text: String,
+    val contentUri: Uri
+)
 
 data class SmsRecord(
     val id: Long,
@@ -31,7 +47,9 @@ data class SmsRecord(
 private data class TrashEntry(
     val record: SmsRecord,
     val trashSeq: Long,
-    val trashedAtMs: Long
+    val trashedAtMs: Long,
+    val mmsSubject: String = "",
+    val mmsPartsJson: String = "[]"
 )
 
 object SmsRepository {
@@ -43,6 +61,97 @@ object SmsRepository {
 
     private const val MMS_ADDR_TYPE_FROM = 137
     private const val MMS_ADDR_TYPE_TO = 151
+
+    fun resolveAttachment(context: Context, uri: Uri): MmsAttachment {
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
+        var size = -1L
+
+        runCatching {
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+
+        if (size < 0L) {
+            size = runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+            }.getOrDefault(0L).coerceAtLeast(0L)
+        }
+
+        return MmsAttachment(
+            uri = uri,
+            mimeType = mime,
+            displayName = name,
+            sizeBytes = size
+        )
+    }
+
+    fun queryMmsParts(context: Context, mmsId: Long): List<MmsPartInfo> {
+        if (mmsId <= 0L) return emptyList()
+        val partUri = Uri.parse("content://mms/$mmsId/part")
+        val out = mutableListOf<MmsPartInfo>()
+        runCatching {
+            context.contentResolver.query(
+                partUri,
+                arrayOf("_id", "ct", "name", "cl", "text"),
+                null,
+                null,
+                "seq ASC"
+            )?.use { c ->
+                val idIdx = c.getColumnIndex("_id")
+                val ctIdx = c.getColumnIndex("ct")
+                val nameIdx = c.getColumnIndex("name")
+                val clIdx = c.getColumnIndex("cl")
+                val textIdx = c.getColumnIndex("text")
+                while (c.moveToNext()) {
+                    val id = if (idIdx >= 0) c.getLong(idIdx) else 0L
+                    val ct = if (ctIdx >= 0) c.getString(ctIdx).orEmpty() else "application/octet-stream"
+                    val name = (if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else "")
+                        .ifBlank { if (clIdx >= 0) c.getString(clIdx).orEmpty() else "" }
+                        .ifBlank { "part_$id" }
+                    val text = if (textIdx >= 0) c.getString(textIdx).orEmpty() else ""
+                    out += MmsPartInfo(
+                        id = id,
+                        contentType = ct,
+                        name = name,
+                        text = text,
+                        contentUri = Uri.parse("content://mms/part/$id")
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    fun promoteOutboxMmsToSent(context: Context, outboxMmsId: Long, subscriptionId: Int): Boolean {
+        if (outboxMmsId <= 0L) return false
+        val target = ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, outboxMmsId)
+        val values = ContentValues().apply {
+            put(Telephony.Mms.MESSAGE_BOX, Telephony.Mms.MESSAGE_BOX_SENT)
+            put(Telephony.Mms.DATE, System.currentTimeMillis() / 1000L)
+            if (subscriptionId >= 0) put(Telephony.Mms.SUBSCRIPTION_ID, subscriptionId)
+        }
+        return runCatching {
+            context.contentResolver.update(target, values, null, null) > 0
+        }.getOrDefault(false)
+    }
 
     private fun recordKey(r: SmsRecord): String =
         "${if (r.isMms) "MMS" else "SMS"}|${r.type}|${r.id}|${r.dateMs}|${r.address.trim()}|${r.body.hashCode()}"
@@ -90,7 +199,13 @@ object SmsRepository {
                 val fallbackSeq = (total - i).toLong()
                 val seq = if (o.has("trashSeq")) o.optLong("trashSeq", fallbackSeq) else fallbackSeq
                 val trashedAt = if (o.has("trashedAtMs")) o.optLong("trashedAtMs", rec.dateMs) else rec.dateMs
-                TrashEntry(record = rec, trashSeq = seq, trashedAtMs = trashedAt)
+                TrashEntry(
+                    record = rec,
+                    trashSeq = seq,
+                    trashedAtMs = trashedAt,
+                    mmsSubject = o.optString("mmsSubject", ""),
+                    mmsPartsJson = o.optString("mmsPartsJson", "[]")
+                )
             }
         }.getOrElse { mutableListOf() }
     }
@@ -112,6 +227,8 @@ object SmsRepository {
                     put("partCount", r.partCount)
                     put("trashSeq", entry.trashSeq)
                     put("trashedAtMs", entry.trashedAtMs)
+                    put("mmsSubject", entry.mmsSubject)
+                    put("mmsPartsJson", entry.mmsPartsJson)
                 }
             )
         }
@@ -119,6 +236,21 @@ object SmsRepository {
             .edit()
             .putString(KEY_TRASH, arr.toString())
             .apply()
+    }
+
+    private fun serializeMmsPartsSnapshot(context: Context, mmsId: Long): String {
+        val parts = queryMmsParts(context, mmsId).filter { it.contentType != "application/smil" }
+        val arr = JSONArray()
+        parts.forEach { p ->
+            arr.put(
+                JSONObject().apply {
+                    put("ct", p.contentType)
+                    put("name", p.name)
+                    put("text", p.text)
+                }
+            )
+        }
+        return arr.toString()
     }
 
     private fun loadHiddenKeys(context: Context): MutableSet<String> {
@@ -173,8 +305,9 @@ object SmsRepository {
         address: String,
         body: String,
         subject: String = "",
+        attachments: List<MmsAttachment> = emptyList(),
         subscriptionId: Int = -1,
-        messageBox: Int = Telephony.Mms.MESSAGE_BOX_DRAFT,
+        messageBox: Int = Telephony.Mms.MESSAGE_BOX_DRAFTS,
         dateMs: Long = System.currentTimeMillis(),
         isIncoming: Boolean = false
     ): Uri? {
@@ -191,9 +324,12 @@ object SmsRepository {
             put(Telephony.Mms.DATE_SENT, (dateMs / 1000L).coerceAtLeast(0L))
             put(Telephony.Mms.READ, if (isIncoming) 0 else 1)
             put(Telephony.Mms.SEEN, if (isIncoming) 0 else 1)
-            put(Telephony.Mms.MESSAGE_TYPE, if (isIncoming) 132 else 128) // m-retrieve-conf / m-send-req
+            put(Telephony.Mms.MESSAGE_TYPE, if (isIncoming) 132 else 128)
             put(Telephony.Mms.MMS_VERSION, 0x12)
-            put(Telephony.Mms.CONTENT_TYPE, "application/vnd.wap.multipart.related")
+            put(
+                Telephony.Mms.CONTENT_TYPE,
+                if (attachments.isEmpty()) "text/plain" else "application/vnd.wap.multipart.mixed"
+            )
             if (subject.isNotBlank()) put(Telephony.Mms.SUBJECT, subject)
             if (subscriptionId >= 0) put(Telephony.Mms.SUBSCRIPTION_ID, subscriptionId)
         }
@@ -210,21 +346,43 @@ object SmsRepository {
             val addrValues = ContentValues().apply {
                 put("address", address.trim())
                 put("type", if (isIncoming) MMS_ADDR_TYPE_FROM else MMS_ADDR_TYPE_TO)
-                put("charset", 106) // UTF-8
+                put("charset", 106)
             }
             runCatching { context.contentResolver.insert(addrUri, addrValues) }
         }
 
+        var seq = 0
         if (body.isNotBlank()) {
             val partUri = Uri.parse("content://mms/$mmsId/part")
             val partValues = ContentValues().apply {
-                put("seq", 0)
+                put("seq", seq++)
                 put("ct", "text/plain")
-                put("name", "text_0.txt")
-                put("chset", 106) // UTF-8
+                put("name", "text_$seq.txt")
+                put("chset", 106)
                 put("text", body)
             }
             runCatching { context.contentResolver.insert(partUri, partValues) }
+        }
+
+        attachments.forEach { att ->
+            val partUri = Uri.parse("content://mms/$mmsId/part")
+            val safeName = att.displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val partValues = ContentValues().apply {
+                put("seq", seq++)
+                put("ct", att.mimeType)
+                put("name", safeName)
+                put("cl", safeName)
+            }
+            val insertedPart = runCatching { context.contentResolver.insert(partUri, partValues) }.getOrNull()
+            if (insertedPart != null) {
+                runCatching {
+                    context.contentResolver.openInputStream(att.uri)?.use { input ->
+                        context.contentResolver.openOutputStream(insertedPart)?.use { output ->
+                            input.copyTo(output, bufferSize = 16 * 1024)
+                        }
+                    }
+                }
+            }
         }
 
         return insertedUri
@@ -238,10 +396,15 @@ object SmsRepository {
             else -> if (record.type != 0) record.type else Telephony.Sms.MESSAGE_TYPE_INBOX
         }
         val trashedRecord = record.copy(type = normalizedType)
+        val partsSnapshot = if (record.isMms && record.id > 0L) {
+            serializeMmsPartsSnapshot(context, record.id)
+        } else "[]"
+
         val newEntry = TrashEntry(
             record = trashedRecord,
             trashSeq = nextTrashSeq(context),
-            trashedAtMs = System.currentTimeMillis()
+            trashedAtMs = System.currentTimeMillis(),
+            mmsPartsJson = partsSnapshot
         )
 
         val current = loadTrashEntries(context)
@@ -289,11 +452,12 @@ object SmsRepository {
     fun restoreFromTrash(context: Context, record: SmsRecord): Boolean {
         val current = loadTrashEntries(context)
         val key = recordKey(record)
-        val removed = current.removeAll {
+        val matchedEntry = current.firstOrNull {
             recordKey(it.record) == key ||
                 (it.record.id == record.id && it.record.dateMs == record.dateMs && it.record.isMms == record.isMms)
-        }
-        if (!removed) return false
+        } ?: return false
+
+        current.remove(matchedEntry)
         saveTrashEntries(context, current)
 
         val hidden = loadHiddenKeys(context)
@@ -304,18 +468,41 @@ object SmsRepository {
             val box = when (record.type) {
                 Telephony.Mms.MESSAGE_BOX_SENT -> Telephony.Mms.MESSAGE_BOX_SENT
                 Telephony.Mms.MESSAGE_BOX_OUTBOX -> Telephony.Mms.MESSAGE_BOX_OUTBOX
-                Telephony.Mms.MESSAGE_BOX_DRAFT -> Telephony.Mms.MESSAGE_BOX_DRAFT
+                Telephony.Mms.MESSAGE_BOX_DRAFTS -> Telephony.Mms.MESSAGE_BOX_DRAFTS
                 else -> Telephony.Mms.MESSAGE_BOX_INBOX
             }
-            return writeMmsMessage(
+            val restoredUri = writeMmsMessage(
                 context = context,
                 address = record.address,
                 body = if (record.body == "[MMS message]") "" else record.body,
+                subject = matchedEntry.mmsSubject,
                 subscriptionId = record.subscriptionId,
                 messageBox = box,
                 dateMs = record.dateMs,
                 isIncoming = box == Telephony.Mms.MESSAGE_BOX_INBOX
-            ) != null
+            ) ?: return false
+
+            val newMmsId = ContentUris.parseId(restoredUri)
+            runCatching {
+                val arr = JSONArray(matchedEntry.mmsPartsJson)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val ct = o.optString("ct", "")
+                    val name = o.optString("name", "")
+                    val text = o.optString("text", "")
+                    if (ct.isNotBlank() && ct != "text/plain") {
+                        val pv = ContentValues().apply {
+                            put("seq", i + 1)
+                            put("ct", ct)
+                            put("name", name)
+                            put("cl", name)
+                            if (text.isNotBlank()) put("text", text)
+                        }
+                        context.contentResolver.insert(Uri.parse("content://mms/$newMmsId/part"), pv)
+                    }
+                }
+            }
+            return true
         }
 
         val targetUri = when (record.type) {
@@ -442,13 +629,12 @@ object SmsRepository {
                 }
             }
         }
-        if (folderIndex == 0) {
-            out.addAll(loadMmsBox(context, Telephony.Mms.Inbox.CONTENT_URI, subscriptionId, hidden))
-            out.sortByDescending { it.dateMs }
-        } else if (folderIndex == 2) {
-            out.addAll(loadMmsBox(context, Telephony.Mms.Sent.CONTENT_URI, subscriptionId, hidden))
-            out.sortByDescending { it.dateMs }
+        when (folderIndex) {
+            0 -> out.addAll(loadMmsBox(context, Telephony.Mms.Inbox.CONTENT_URI, subscriptionId, hidden))
+            1 -> out.addAll(loadMmsBox(context, Telephony.Mms.Outbox.CONTENT_URI, subscriptionId, hidden))
+            2 -> out.addAll(loadMmsBox(context, Telephony.Mms.Sent.CONTENT_URI, subscriptionId, hidden))
         }
+        if (folderIndex in 0..2) out.sortByDescending { it.dateMs }
         return out
     }
 
@@ -524,27 +710,17 @@ object SmsRepository {
     }
 
     private fun queryMmsBodyAndParts(context: Context, mmsId: Long, subject: String): Pair<String, Int> {
-        if (mmsId <= 0L) return subject to 0
-        val partUri = Uri.parse("content://mms/$mmsId/part")
-        var text = ""
-        var parts = 0
-        runCatching {
-            context.contentResolver.query(partUri, arrayOf("_id", "ct", "text", "_data"), null, null, null)?.use { c ->
-                val ctIdx = c.getColumnIndex("ct")
-                val textIdx = c.getColumnIndex("text")
-                while (c.moveToNext()) {
-                    parts++
-                    val ct = if (ctIdx >= 0) c.getString(ctIdx).orEmpty() else ""
-                    if (ct == "text/plain" && text.isEmpty()) {
-                        text = if (textIdx >= 0) c.getString(textIdx).orEmpty() else ""
-                    }
-                }
-            }
-        }
+        val parts = queryMmsParts(context, mmsId)
+        if (parts.isEmpty()) return subject to 0
+        val text = parts.firstOrNull { it.contentType == "text/plain" && it.text.isNotBlank() }?.text.orEmpty()
+        val names = parts
+            .filter { it.contentType != "text/plain" && it.contentType != "application/smil" }
+            .map { "[${it.name}]" }
         val combined = listOfNotNull(
             subject.takeIf { it.isNotBlank() }?.let { "Subject: $it" },
-            text.takeIf { it.isNotBlank() }
+            text.takeIf { it.isNotBlank() },
+            names.takeIf { it.isNotEmpty() }?.joinToString(", ")
         ).joinToString(" • ")
-        return combined to parts
+        return combined to parts.size
     }
 }

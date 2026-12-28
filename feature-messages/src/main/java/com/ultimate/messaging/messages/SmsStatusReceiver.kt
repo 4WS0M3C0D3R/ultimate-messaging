@@ -15,6 +15,7 @@ import com.ultimate.messaging.pdu.StatusReportDecoder
 
 class SmsStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
         val mainHandler = Handler(Looper.getMainLooper())
         val pendingResult = goAsync()
         val resultCodeSnapshot = resultCode
@@ -32,7 +33,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
                         if (resultCodeSnapshot == Activity.RESULT_OK) {
                             if (outboxId > 0L) {
                                 runCatching {
-                                    context.contentResolver.delete(
+                                    appContext.contentResolver.delete(
                                         ContentUris.withAppendedId(Telephony.Sms.Outbox.CONTENT_URI, outboxId),
                                         null,
                                         null
@@ -47,14 +48,14 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                     put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
                                     if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
                                 }
-                                context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
+                                appContext.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
                             }
                             mainHandler.post {
-                                Toast.makeText(context, "Sent OK to $dest", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(appContext, "Sent OK to $dest", Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             mainHandler.post {
-                                Toast.makeText(context, "Send failed ($resultCodeSnapshot) to $dest", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(appContext, "Send failed ($resultCodeSnapshot) to $dest", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -79,11 +80,39 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                 else -> "Not delivered (${decoded.statusLabel}) to $dest"
                             }
                             mainHandler.post {
-                                Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
+                                Toast.makeText(appContext, statusMsg, Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             mainHandler.post {
-                                Toast.makeText(context, "Delivery callback received (no PDU attached) for $dest", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(appContext, "Delivery callback received (no PDU attached) for $dest", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
+                    "com.ultimate.messaging.MMS_SENT" -> {
+                        val dest = intent.getStringExtra("dest").orEmpty()
+                        val outboxMmsId = intent.getLongExtra("outbox_mms_id", -1L)
+                        val subId = intent.getIntExtra("sub_id", -1)
+                        val pduUri = intent.getStringExtra("pdu_uri")
+
+                        if (resultCodeSnapshot == Activity.RESULT_OK) {
+                            if (outboxMmsId > 0L) {
+                                runCatching {
+                                    SmsRepository.promoteOutboxMmsToSent(appContext, outboxMmsId, subId)
+                                }
+                            }
+                            MmsSender.cleanupOutboxFile(appContext, pduUri)
+                            mainHandler.post {
+                                Toast.makeText(appContext, "MMS sent to $dest", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            MmsSender.cleanupOutboxFile(appContext, pduUri)
+                            mainHandler.post {
+                                Toast.makeText(
+                                    appContext,
+                                    "MMS send failed ($resultCodeSnapshot) to $dest",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                     }
