@@ -1131,12 +1131,13 @@ object MmsHeaderDecoder {
                     }
                 }
                 0xBE -> {
+                    val customLabel = CUSTOM_HEADER_NAMES[0xBE] ?: "Custom-0xBE"
                     if (allowCustomTags) {
                         val (text, nextIdx, terminated) = readNulString(bytes, i)
                         if (!terminated) warnings += "Unterminated custom 0xBE string."
                         i = nextIdx
                         warnings += "Decoded non-standard tag 0xBE as custom test field."
-                        addField(CUSTOM_HEADER_NAMES.getValue(0xBE), text.ifEmpty { "(empty)" }, start, i, PduSectionColor.AMBER)
+                        addField(customLabel, text.ifEmpty { "(empty)" }, start, i, PduSectionColor.AMBER)
                     } else {
                         warnings += "Encountered non-standard tag 0xBE; stopped MMS header scan."
                         addField("UNPARSED_TAIL", sliceHex(start, bytes.size), start, bytes.size, PduSectionColor.MUTED)

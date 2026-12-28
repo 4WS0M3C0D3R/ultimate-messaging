@@ -137,15 +137,40 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                         Checkbox(checked = requestReport, onCheckedChange = { requestReport = it })
                         Text("Request Delivery Report (PDU Lab)")
                     }
-                    TextButton(onClick = {
-                        val mmsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mmsto:${recipient.trim()}")).apply {
-                            putExtra("sms_body", messageBody)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            if (recipient.isBlank() || messageBody.isBlank()) {
+                                Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
+                                return@TextButton
+                            }
+                            MmsSender.sendMms(
+                                context = context,
+                                destination = recipient.trim(),
+                                body = messageBody,
+                                subscriptionId = currentSubId
+                            ).onSuccess { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                recipient = ""
+                                messageBody = ""
+                                showComposer = false
+                                selectedFolder = 2
+                                refreshTick++
+                            }.onFailure { err ->
+                                Toast.makeText(context, "MMS failed: ${err.message ?: "error"}", Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            Text("Send MMS")
                         }
-                        runCatching { context.startActivity(mmsIntent) }.onFailure {
-                            Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
+                        TextButton(onClick = {
+                            val mmsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mmsto:${recipient.trim()}")).apply {
+                                putExtra("sms_body", messageBody)
+                            }
+                            runCatching { context.startActivity(mmsIntent) }.onFailure {
+                                Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            Text("External Intent")
                         }
-                    }) {
-                        Text("Open MMS Attachment Intent")
                     }
                 }
             },
@@ -167,7 +192,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                         recipient = ""
                         messageBody = ""
                         showComposer = false
-                        selectedFolder = 1 // Show Outbox while in-flight
+                        selectedFolder = 1
                         refreshTick++
                     }.onFailure { err ->
                         Toast.makeText(context, "Send failed: ${err.message ?: "error"}", Toast.LENGTH_SHORT).show()
@@ -318,7 +343,9 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(
                         items = messages,
-                        key = { idx, it -> "${selectedFolder}_${trashSortOrder.name}_${idx}_${it.id}_${it.dateMs}" }
+                        key = { idx, it ->
+                            "${selectedFolder}_${trashSortOrder.name}_${idx}_${if (it.isMms) "M" else "S"}_${it.id}_${it.dateMs}"
+                        }
                     ) { _, msg ->
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -337,6 +364,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                                     Text(
                                         buildString {
                                             append("${msg.address} • ${dateFmt.format(Date(msg.dateMs))}")
+                                            if (msg.isMms) append(" • [MMS ${msg.partCount}p]")
                                             if (badge != null) append(" • $badge")
                                         },
                                         style = MaterialTheme.typography.labelMedium,
@@ -345,11 +373,13 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                                     Text(msg.body, style = MaterialTheme.typography.bodyMedium)
                                 }
                                 Row {
-                                    IconButton(onClick = {
-                                        editingRecord = msg
-                                        editBody = msg.body
-                                    }) {
-                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit message")
+                                    if (!msg.isMms || selectedFolder == 3) {
+                                        IconButton(onClick = {
+                                            editingRecord = msg
+                                            editBody = msg.body
+                                        }) {
+                                            Icon(Icons.Outlined.Edit, contentDescription = "Edit message")
+                                        }
                                     }
                                     if (selectedFolder == 3) {
                                         IconButton(onClick = {
