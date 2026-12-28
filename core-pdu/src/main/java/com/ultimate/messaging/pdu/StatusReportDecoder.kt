@@ -40,7 +40,7 @@ object StatusReportDecoder {
                     PduSection("RAW_HEX", hex.ifBlank { "EMPTY" }, PduSectionColor.MUTED)
                 ),
                 rawSlices = mapOf("RAW_HEX" to hex),
-                byteRanges = if (bytes.isNotEmpty()) mapOf("RAW_HEX" to 0 until bytes.size) else emptyMap()
+                byteRanges = if (bytes.isNotEmpty()) mapOf("RAW_HEX" to (0 until bytes.size)) else emptyMap()
             )
         }
 
