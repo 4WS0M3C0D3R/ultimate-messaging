@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -62,6 +63,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.ultimate.messaging.pdu.CapturedMmsEvent
+import com.ultimate.messaging.pdu.CapturedSmsDeliver
+import com.ultimate.messaging.pdu.DeliveryReportRecord
 import com.ultimate.messaging.pdu.DeliveryReportStore
 import com.ultimate.messaging.pdu.IncomingCaptureStore
 import com.ultimate.messaging.pdu.PduSection
@@ -72,6 +76,38 @@ import kotlinx.coroutines.delay
 
 private enum class ExportFormat { TSV, JSON }
 private enum class LabFilter { ALL, DECODED, PENDING }
+
+private sealed interface UnifiedLabItem {
+    val stableKey: String
+    val id: Long
+    val protocol: LabProtocol
+    val timestampMs: Long
+    val isDecoded: Boolean
+
+    data class Sr(val record: DeliveryReportRecord) : UnifiedLabItem {
+        override val stableKey = "sr_${record.id}"
+        override val id = record.id
+        override val protocol = LabProtocol.STATUS_REPORT
+        override val timestampMs = record.timestampMs
+        override val isDecoded = !record.rawPduHex.isNullOrBlank()
+    }
+
+    data class Sms(val item: CapturedSmsDeliver) : UnifiedLabItem {
+        override val stableKey = "sms_${item.id}"
+        override val id = item.id
+        override val protocol = LabProtocol.SMS_DELIVER
+        override val timestampMs = item.timestampMs
+        override val isDecoded = item.rawPduHex.isNotBlank()
+    }
+
+    data class Mms(val event: CapturedMmsEvent) : UnifiedLabItem {
+        override val stableKey = "mms_${event.id}"
+        override val id = event.id
+        override val protocol = LabProtocol.MMS
+        override val timestampMs = event.timestampMs
+        override val isDecoded = event.rawHex.isNotBlank() || event.contentLocation.isNotBlank()
+    }
+}
 
 private data class PduRowData(
     val field: String,
@@ -256,13 +292,6 @@ private fun textToPduHex(text: String): String {
     return text.toByteArray(Charsets.UTF_8).joinToString("") { "%02X".format(it) }
 }
 
-private fun buildColorCodedHex(rawHex: String): AnnotatedString {
-    val clean = rawHex.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
-    if (clean.isEmpty()) return AnnotatedString("NO_RAW_PDU")
-    val decoded = StatusReportDecoder.decodeHex(clean)
-    return buildColorCodedHex(clean, decoded.sections, decoded.rawSlices)
-}
-
 private fun buildColorCodedHex(
     rawHex: String,
     sections: List<PduSection>,
@@ -328,123 +357,6 @@ private fun CopyStatusIcon(
             tint = if (copied) Color(0xFF00E676) else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(18.dp)
         )
-    }
-}
-
-@Composable
-private fun FieldReferenceSection(
-    title: String,
-    specs: List<PduFieldSpec>,
-    copiedKeys: MutableMap<String, Boolean>,
-    onCopy: (String, String, String) -> Unit,
-    onInfo: (PduFieldSpec) -> Unit
-) {
-    var expanded by remember(title) { mutableStateOf(true) }
-    val sectionKey = "ref_${title.replace(" ", "_")}"
-    val tableText = remember(specs) {
-        buildString {
-            appendLine("Field\tSize/Type\tSample\tSpec")
-            specs.forEach {
-                appendLine("${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}")
-            }
-        }
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "$title (${specs.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                CopyStatusIcon(
-                    copied = copiedKeys["$sectionKey:table"] == true,
-                    desc = "Copy table",
-                    onClick = { onCopy("$sectionKey:table", title, tableText) }
-                )
-                IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (expanded) "Collapse" else "Expand"
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(6.dp))
-                            .padding(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Field", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.32f))
-                        Text("Size / Type", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.28f))
-                        Text("Sample", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.26f))
-                        Text("Row", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(0.14f))
-                    }
-
-                    specs.forEachIndexed { idx, spec ->
-                        val rowKey = "$sectionKey:r$idx"
-                        val tint = spec.color.toComposeColor()
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(Modifier.weight(0.32f), verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(tint)
-                                )
-                                Text(
-                                    spec.key,
-                                    color = tint,
-                                    fontWeight = FontWeight.SemiBold,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(start = 6.dp).weight(1f, false)
-                                )
-                                IconButton(onClick = { onInfo(spec) }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Outlined.Info, contentDescription = "Info", modifier = Modifier.size(15.dp))
-                                }
-                            }
-                            Text(
-                                spec.hexSlice,
-                                color = tint,
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.weight(0.28f).clickable { onCopy("$rowKey:s", "${spec.key} Type", spec.hexSlice) }
-                            )
-                            Text(
-                                spec.sampleValue.ifBlank { "—" },
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(0.26f).clickable { onCopy("$rowKey:v", spec.key, spec.sampleValue) }
-                            )
-                            CopyStatusIcon(
-                                copied = copiedKeys["$rowKey:all"] == true,
-                                desc = "Copy row",
-                                onClick = { onCopy("$rowKey:all", "Row", "${spec.key}\t${spec.hexSlice}\t${spec.sampleValue}\t${spec.description}") },
-                                modifier = Modifier.weight(0.14f)
-                            )
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -580,14 +492,14 @@ private fun PduBreakoutRows(
     }
 }
 
-private fun formatStatusReportTsv(entry: com.ultimate.messaging.pdu.DeliveryReportRecord): String {
+private fun formatSrTsv(entry: DeliveryReportRecord): String {
     val telemetry = analyzeTextTelemetry(entry.messageBody)
     val hex = entry.rawPduHex
     return if (!hex.isNullOrBlank()) {
         val r = StatusReportDecoder.decodeHex(hex)
         val sentHex = textToPduHex(entry.messageBody)
         buildString {
-            appendLine("To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef} | PDU ${r.rawHex.length / 2}B | ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg")
+            appendLine("SR | To: ${entry.destination} | ${r.statusLabel} | MsgRef ${r.messageRef} | PDU ${r.rawHex.length / 2}B | ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg")
             if (entry.messageBody.isNotBlank()) appendLine("SENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}")
             r.sections.forEach { sec ->
                 val slice = r.rawSlices[sec.label] ?: PduFieldCatalog.sliceFor(sec.label, r.rawHex)
@@ -597,11 +509,11 @@ private fun formatStatusReportTsv(entry: com.ultimate.messaging.pdu.DeliveryRepo
         }
     } else {
         val sentHex = textToPduHex(entry.messageBody)
-        "To: ${entry.destination}\nMETA\t${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg\nSENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}\nStatus: Pending PDU callback"
+        "SR | To: ${entry.destination}\nMETA\t${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg\nSENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}\nStatus: Pending PDU callback"
     }
 }
 
-private fun formatStatusReportJson(entry: com.ultimate.messaging.pdu.DeliveryReportRecord): String {
+private fun formatSrJson(entry: DeliveryReportRecord): String {
     val telemetry = analyzeTextTelemetry(entry.messageBody)
     val hex = entry.rawPduHex
     val sentHex = textToPduHex(entry.messageBody)
@@ -611,17 +523,17 @@ private fun formatStatusReportJson(entry: com.ultimate.messaging.pdu.DeliveryRep
             val slice = r.rawSlices[sec.label] ?: PduFieldCatalog.sliceFor(sec.label, r.rawHex)
             "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
         }
-        "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"pduBytes\":${r.rawHex.length / 2},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
+        "{\"kind\":\"STATUS_REPORT\",\"id\":${entry.id},\"timestampMs\":${entry.timestampMs},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"pduBytes\":${r.rawHex.length / 2},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
     } else {
-        "{\"id\":${entry.id},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"status\":\"PENDING\"}"
+        "{\"kind\":\"STATUS_REPORT\",\"id\":${entry.id},\"timestampMs\":${entry.timestampMs},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"status\":\"PENDING\"}"
     }
 }
 
-private fun formatSmsDeliverTsv(item: com.ultimate.messaging.pdu.CapturedSmsDeliver): String {
+private fun formatSmsTsv(item: CapturedSmsDeliver): String {
     val t = analyzeTextTelemetry(item.body)
     val d = SmsDeliverDecoder.decodeHex(item.rawPduHex)
     return buildString {
-        appendLine("From: ${item.originator} | SIM:${item.subscriptionId} | PDU ${item.rawPduHex.length / 2}B | ${t.encodingHint} ${t.charCount}ch/${t.segmentEstimate}seg")
+        appendLine("SMS-DELIVER | From: ${item.originator} | SIM:${item.subscriptionId} | PDU ${item.rawPduHex.length / 2}B | ${t.encodingHint} ${t.charCount}ch/${t.segmentEstimate}seg")
         if (item.body.isNotBlank()) appendLine("BODY\tTEXT:${item.body.length}ch\t${item.body}")
         d.sections.forEach { sec ->
             appendLine("${sec.label}\t${d.slices[sec.label].orEmpty()}\t${sec.value}")
@@ -630,20 +542,32 @@ private fun formatSmsDeliverTsv(item: com.ultimate.messaging.pdu.CapturedSmsDeli
     }
 }
 
-private fun formatSmsDeliverJson(item: com.ultimate.messaging.pdu.CapturedSmsDeliver): String {
+private fun formatSmsJson(item: CapturedSmsDeliver): String {
     val t = analyzeTextTelemetry(item.body)
     val d = SmsDeliverDecoder.decodeHex(item.rawPduHex)
     val fieldsJson = d.sections.joinToString(prefix = "[", postfix = "]") { sec ->
         "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(d.slices[sec.label].orEmpty())},\"value\":${escapeJson(sec.value)}}"
     }
-    return "{\"id\":${item.id},\"origin\":${escapeJson(item.originator)},\"subId\":${item.subscriptionId},\"pduBytes\":${item.rawPduHex.length / 2},\"encodingHint\":${escapeJson(t.encodingHint)},\"segmentEstimate\":${t.segmentEstimate},\"body\":${escapeJson(item.body)},\"pdu\":${escapeJson(d.rawHex)},\"fields\":$fieldsJson}"
+    return "{\"kind\":\"SMS_DELIVER\",\"id\":${item.id},\"timestampMs\":${item.timestampMs},\"origin\":${escapeJson(item.originator)},\"subId\":${item.subscriptionId},\"pduBytes\":${item.rawPduHex.length / 2},\"encodingHint\":${escapeJson(t.encodingHint)},\"segmentEstimate\":${t.segmentEstimate},\"body\":${escapeJson(item.body)},\"pdu\":${escapeJson(d.rawHex)},\"fields\":$fieldsJson}"
 }
 
-private fun formatMmsTsv(ev: com.ultimate.messaging.pdu.CapturedMmsEvent): String =
-    "${ev.id}\t${ev.messageType}\t${ev.transactionId}\t${ev.from}\t${ev.sizeBytes}\t${ev.contentLocation}\t${ev.rawHex}"
+private fun formatMmsTsv(ev: CapturedMmsEvent): String =
+    "MMS\t${ev.id}\t${ev.messageType}\t${ev.transactionId}\t${ev.from}\t${ev.sizeBytes}\t${ev.contentLocation}\t${ev.rawHex}"
 
-private fun formatMmsJson(ev: com.ultimate.messaging.pdu.CapturedMmsEvent): String =
-    "{\"id\":${ev.id},\"type\":${escapeJson(ev.messageType)},\"txId\":${escapeJson(ev.transactionId)},\"from\":${escapeJson(ev.from)},\"size\":${ev.sizeBytes},\"url\":${escapeJson(ev.contentLocation)},\"rawHex\":${escapeJson(ev.rawHex)}}"
+private fun formatMmsJson(ev: CapturedMmsEvent): String =
+    "{\"kind\":\"MMS\",\"id\":${ev.id},\"timestampMs\":${ev.timestampMs},\"type\":${escapeJson(ev.messageType)},\"txId\":${escapeJson(ev.transactionId)},\"from\":${escapeJson(ev.from)},\"size\":${ev.sizeBytes},\"url\":${escapeJson(ev.contentLocation)},\"rawHex\":${escapeJson(ev.rawHex)}}"
+
+private fun formatUnifiedTsv(item: UnifiedLabItem): String = when (item) {
+    is UnifiedLabItem.Sr -> formatSrTsv(item.record)
+    is UnifiedLabItem.Sms -> formatSmsTsv(item.item)
+    is UnifiedLabItem.Mms -> formatMmsTsv(item.event)
+}
+
+private fun formatUnifiedJson(item: UnifiedLabItem): String = when (item) {
+    is UnifiedLabItem.Sr -> formatSrJson(item.record)
+    is UnifiedLabItem.Sms -> formatSmsJson(item.item)
+    is UnifiedLabItem.Mms -> formatMmsJson(item.event)
+}
 
 @Composable
 fun DeliveryLabScreen(modifier: Modifier = Modifier) {
@@ -652,7 +576,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val smsDelivers by IncomingCaptureStore.smsDelivers.collectAsState()
     val mmsEvents by IncomingCaptureStore.mmsEvents.collectAsState()
 
-    val selected = remember { mutableStateMapOf<Long, Boolean>() }
+    val selected = remember { mutableStateMapOf<String, Boolean>() }
     val expandedCards = remember { mutableStateMapOf<String, Boolean>() }
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     val expandedSmscRows = remember { mutableStateMapOf<String, Boolean>() }
@@ -680,12 +604,23 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         if (copyWithToast(context, label, text)) copiedKeys[key] = true
     }
 
-    val filteredReports = remember(captured, filter) {
-        when (filter) {
-            LabFilter.ALL -> captured
-            LabFilter.DECODED -> captured.filter { !it.rawPduHex.isNullOrBlank() }
-            LabFilter.PENDING -> captured.filter { it.rawPduHex.isNullOrBlank() }
+    val unifiedItems = remember(captured, smsDelivers, mmsEvents, protocol, filter) {
+        val merged = buildList {
+            captured.forEach { add(UnifiedLabItem.Sr(it)) }
+            smsDelivers.forEach { add(UnifiedLabItem.Sms(it)) }
+            mmsEvents.forEach { add(UnifiedLabItem.Mms(it)) }
         }
+        merged
+            .filter { item ->
+                val protocolOk = protocol == LabProtocol.ALL || item.protocol == protocol
+                val filterOk = when (filter) {
+                    LabFilter.ALL -> true
+                    LabFilter.DECODED -> item.isDecoded
+                    LabFilter.PENDING -> !item.isDecoded
+                }
+                protocolOk && filterOk
+            }
+            .sortedByDescending { it.timestampMs }
     }
 
     activeInfo?.let { spec ->
@@ -762,7 +697,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             Column {
                 Text("Delivery Report Lab", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "SR: ${captured.size} • SMS-DELIVER: ${smsDelivers.size} • MMS: ${mmsEvents.size}",
+                    "ALL: ${captured.size + smsDelivers.size + mmsEvents.size} • SR: ${captured.size} • SMS: ${smsDelivers.size} • MMS: ${mmsEvents.size}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -783,67 +718,16 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     selected.clear()
                     Toast.makeText(context, "Cleared ${protocol.label}", Toast.LENGTH_SHORT).show()
                 }) {
-                    Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear tab")
+                    Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear feed")
                 }
                 Button(
-                    enabled = when (protocol) {
-                        LabProtocol.ALL -> captured.isNotEmpty() || smsDelivers.isNotEmpty() || mmsEvents.isNotEmpty()
-                        LabProtocol.STATUS_REPORT -> captured.isNotEmpty()
-                        LabProtocol.SMS_DELIVER -> smsDelivers.isNotEmpty() || PduFieldCatalog.incomingSmsDeliverSpecs.isNotEmpty()
-                        LabProtocol.MMS -> mmsEvents.isNotEmpty() || PduFieldCatalog.incomingMmsSpecs.isNotEmpty()
-                    },
+                    enabled = unifiedItems.isNotEmpty(),
                     onClick = {
-                        val exportText = when (protocol) {
-                            LabProtocol.ALL -> {
-                                when (exportFormat) {
-                                    ExportFormat.TSV -> buildString {
-                                        appendLine("=== STATUS_REPORT (${captured.size}) ===")
-                                        if (captured.isNotEmpty()) appendLine(captured.joinToString("\n\n", transform = ::formatStatusReportTsv))
-                                        appendLine("\n=== SMS_DELIVER (${smsDelivers.size}) ===")
-                                        if (smsDelivers.isNotEmpty()) appendLine(smsDelivers.joinToString("\n\n", transform = ::formatSmsDeliverTsv))
-                                        appendLine("\n=== MMS (${mmsEvents.size}) ===")
-                                        if (mmsEvents.isNotEmpty()) append(mmsEvents.joinToString("\n", transform = ::formatMmsTsv))
-                                    }
-                                    ExportFormat.JSON -> {
-                                        val srJson = captured.joinToString(prefix = "[", postfix = "]", separator = ",", transform = ::formatStatusReportJson)
-                                        val smsJson = smsDelivers.joinToString(prefix = "[", postfix = "]", separator = ",", transform = ::formatSmsDeliverJson)
-                                        val mmsJson = mmsEvents.joinToString(prefix = "[", postfix = "]", separator = ",", transform = ::formatMmsJson)
-                                        "{\n  \"statusReports\": $srJson,\n  \"smsDelivers\": $smsJson,\n  \"mmsEvents\": $mmsJson\n}"
-                                    }
-                                }
-                            }
-                            LabProtocol.STATUS_REPORT -> {
-                                val chosen = captured.filter { selected[it.id] == true }
-                                val targetList = if (chosen.isNotEmpty()) chosen else filteredReports
-                                when (exportFormat) {
-                                    ExportFormat.TSV -> targetList.joinToString("\n\n", transform = ::formatStatusReportTsv)
-                                    ExportFormat.JSON -> targetList.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n", transform = ::formatStatusReportJson)
-                                }
-                            }
-                            LabProtocol.SMS_DELIVER -> {
-                                if (smsDelivers.isNotEmpty()) {
-                                    when (exportFormat) {
-                                        ExportFormat.TSV -> smsDelivers.joinToString("\n\n", transform = ::formatSmsDeliverTsv)
-                                        ExportFormat.JSON -> smsDelivers.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n", transform = ::formatSmsDeliverJson)
-                                    }
-                                } else {
-                                    PduFieldCatalog.incomingSmsDeliverSpecs.joinToString("\n") {
-                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
-                                    }
-                                }
-                            }
-                            LabProtocol.MMS -> {
-                                if (mmsEvents.isNotEmpty()) {
-                                    when (exportFormat) {
-                                        ExportFormat.TSV -> mmsEvents.joinToString("\n", transform = ::formatMmsTsv)
-                                        ExportFormat.JSON -> mmsEvents.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n", transform = ::formatMmsJson)
-                                    }
-                                } else {
-                                    PduFieldCatalog.incomingMmsSpecs.joinToString("\n") {
-                                        "${it.key}\t${it.hexSlice}\t${it.sampleValue}\t${it.specRef}"
-                                    }
-                                }
-                            }
+                        val chosen = unifiedItems.filter { selected[it.stableKey] == true }
+                        val target = if (chosen.isNotEmpty()) chosen else unifiedItems
+                        val exportText = when (exportFormat) {
+                            ExportFormat.TSV -> target.joinToString("\n\n", transform = ::formatUnifiedTsv)
+                            ExportFormat.JSON -> target.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n", transform = ::formatUnifiedJson)
                         }
                         triggerCopy("export_${protocol.name}", "${protocol.label} (${exportFormat.name})", exportText)
                     }
@@ -851,18 +735,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     Text("Export ${exportFormat.name}")
                 }
             }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            StatusPill("0x00 DELIV", Color(0xFF00E676))
-            StatusPill("0x20 TEMP", Color(0xFFFFB300))
-            StatusPill("0x40+ FAIL", Color(0xFFFF5252))
-            StatusPill("SMSC/DT", Color(0xFF00E5FF))
-            StatusPill("TP-RA", Color(0xFFFFCA28))
-            StatusPill("TP-MR", Color(0xFFEA80FC))
         }
 
         Row(
@@ -879,347 +751,58 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        when (protocol) {
-            LabProtocol.ALL -> {
-                Text(
-                    "Unified feed • SR: ${captured.size} • SMS-DELIVER: ${smsDelivers.size} • MMS: ${mmsEvents.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LabFilter.entries.forEach { option ->
+                FilterChip(
+                    selected = filter == option,
+                    onClick = { filter = option },
+                    label = { Text(option.name) }
                 )
-
-                if (captured.isNotEmpty()) {
-                    Text("Status Reports (${captured.size})", style = MaterialTheme.typography.titleMedium)
-                    captured.forEach { entry ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("To: ${entry.destination}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                    StatusPill(entry.statusBadge, statusBadgeColor(entry.statusCode))
-                                }
-                                if (entry.messageBody.isNotBlank()) Text(entry.messageBody, style = MaterialTheme.typography.bodySmall)
-                                entry.rawPduHex?.takeIf { it.isNotBlank() }?.let { hex ->
-                                    Text(
-                                        buildColorCodedHex(hex),
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.clickable { triggerCopy("all_sr_${entry.id}:hex", "SR PDU", hex) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (smsDelivers.isNotEmpty()) {
-                    Text("SMS-DELIVER (${smsDelivers.size})", style = MaterialTheme.typography.titleMedium)
-                    smsDelivers.forEach { item ->
-                        val decodedSms = remember(item.rawPduHex) { SmsDeliverDecoder.decodeHex(item.rawPduHex) }
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("From: ${item.originator} • SIM ${item.subscriptionId}", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFFCA28), modifier = Modifier.weight(1f))
-                                    StatusPill("SMS-DELIVER", Color(0xFF00E5FF))
-                                }
-                                if (item.body.isNotBlank()) Text(item.body, style = MaterialTheme.typography.bodySmall)
-                                if (item.rawPduHex.isNotBlank()) {
-                                    Text(
-                                        buildColorCodedHex(decodedSms.rawHex, decodedSms.sections, decodedSms.slices),
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.clickable { triggerCopy("all_sms_${item.id}:hex", "SMS PDU", item.rawPduHex) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (mmsEvents.isNotEmpty()) {
-                    Text("MMS / WAP (${mmsEvents.size})", style = MaterialTheme.typography.titleMedium)
-                    mmsEvents.forEach { ev ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("${ev.messageType} • ${ev.sizeBytes} bytes", style = MaterialTheme.typography.titleSmall, color = Color(0xFFEA80FC), modifier = Modifier.weight(1f))
-                                    StatusPill("WAP-PUSH", Color(0xFF64B5F6))
-                                }
-                                if (ev.from.isNotBlank()) Text("From: ${ev.from}", style = MaterialTheme.typography.bodySmall)
-                                if (ev.transactionId.isNotBlank()) Text("TxID: ${ev.transactionId}", style = MaterialTheme.typography.bodySmall)
-                                if (ev.contentLocation.isNotBlank()) Text("URL: ${ev.contentLocation}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF5252))
-                                if (ev.rawHex.isNotBlank()) {
-                                    Text(
-                                        ev.rawHex,
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.clickable { triggerCopy("all_mms_${ev.id}:hex", "MMS HEX", ev.rawHex) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (captured.isEmpty() && smsDelivers.isEmpty() && mmsEvents.isEmpty()) {
-                    Text(
-                        "No captures recorded yet across Status Report, SMS-DELIVER, or MMS.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            ExportFormat.entries.forEach { fmt ->
+                FilterChip(
+                    selected = exportFormat == fmt,
+                    onClick = { exportFormat = fmt },
+                    label = { Text(fmt.name) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color(0xFF00E5FF).copy(alpha = 0.2f)
                     )
-                }
-            }
-            LabProtocol.SMS_DELIVER -> {
-                if (smsDelivers.isNotEmpty()) {
-                    smsDelivers.forEach { item ->
-                        val key = "sms_${item.id}"
-                        val expanded = expandedCards[key] ?: true
-                        val telemetry = remember(item.body) { analyzeTextTelemetry(item.body) }
-                        val decodedSms = remember(item.rawPduHex) { SmsDeliverDecoder.decodeHex(item.rawPduHex) }
-                        val smsRows = remember(decodedSms, item.body, telemetry) {
-                            buildList {
-                                if (item.body.isNotBlank()) {
-                                    add(
-                                        PduRowData(
-                                            field = "BODY",
-                                            pduSlice = "TEXT:${item.body.length}ch",
-                                            decodedValue = item.body,
-                                            colorTag = PduSectionColor.MAGENTA,
-                                            spec = PduFieldSpec(
-                                                key = "BODY",
-                                                title = "Decoded Message Body",
-                                                hexSlice = "${telemetry.encodingHint} (${telemetry.charCount} chars)",
-                                                sampleValue = item.body.take(32),
-                                                description = "Captured SMS-DELIVER payload text.",
-                                                specRef = "3GPP TS 23.040",
-                                                color = PduSectionColor.MAGENTA
-                                            )
-                                        )
-                                    )
-                                }
-                                decodedSms.sections.forEach { sec ->
-                                    val slice = decodedSms.slices[sec.label].orEmpty().ifBlank { "—" }
-                                    val catalogSpec = PduFieldCatalog.incomingSmsDeliverSpecs.firstOrNull { it.key == sec.label }
-                                        ?: PduFieldCatalog.specFor(sec.label, decodedSms.rawHex)
-                                    add(PduRowData(sec.label, slice, sec.value, sec.color, catalogSpec))
-                                }
-                            }
-                        }
-
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable { expandedCards[key] = !expanded },
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("From: ${item.originator} • SIM ${item.subscriptionId}", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFFCA28))
-                                        Text(
-                                            "${item.rawPduHex.length / 2} B • ${telemetry.encodingHint} • ${telemetry.charCount} chars • ~${telemetry.segmentEstimate} seg",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    StatusPill("SMS-DELIVER", Color(0xFF00E5FF))
-                                    CopyStatusIcon(
-                                        copied = copiedKeys["$key:copy"] == true,
-                                        desc = "Copy SMS-DELIVER",
-                                        onClick = { triggerCopy("$key:copy", "SMS-DELIVER", formatSmsDeliverTsv(item)) }
-                                    )
-                                    IconButton(onClick = { expandedCards[key] = !expanded }, modifier = Modifier.size(32.dp)) {
-                                        Icon(
-                                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                            contentDescription = if (expanded) "Collapse" else "Expand"
-                                        )
-                                    }
-                                }
-                                AnimatedVisibility(visible = expanded) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        PduBreakoutRows(
-                                            cardKey = key,
-                                            rows = smsRows,
-                                            expandedSmscRows = expandedSmscRows,
-                                            copiedKeys = copiedKeys,
-                                            onCopy = ::triggerCopy,
-                                            onInfo = { activeInfo = it }
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                buildColorCodedHex(decodedSms.rawHex, decodedSms.sections, decodedSms.slices),
-                                                fontFamily = FontFamily.Monospace,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.weight(1f).clickable { triggerCopy("$key:hex", "SMS-DELIVER PDU", item.rawPduHex) }
-                                            )
-                                            CopyStatusIcon(
-                                                copied = copiedKeys["$key:hex"] == true,
-                                                desc = "Copy RAW PDU",
-                                                onClick = { triggerCopy("$key:hex", "SMS-DELIVER PDU", item.rawPduHex) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                FieldReferenceSection(
-                    title = "Incoming SMS (SMS-DELIVER) PDU Fields",
-                    specs = PduFieldCatalog.incomingSmsDeliverSpecs,
-                    copiedKeys = copiedKeys,
-                    onCopy = ::triggerCopy,
-                    onInfo = { activeInfo = it }
                 )
             }
-            LabProtocol.MMS -> {
-                if (mmsEvents.isNotEmpty()) {
-                    mmsEvents.forEach { ev ->
-                        val key = "mms_${ev.id}"
-                        val expanded = expandedCards[key] ?: true
-                        val mmsRows = remember(ev) {
-                            buildList {
-                                add(PduRowData("X-Mms-Message-Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA, PduFieldCatalog.incomingMmsSpecs[0]))
-                                add(PduRowData("X-Mms-Transaction-Id", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE, PduFieldCatalog.incomingMmsSpecs[1]))
-                                add(PduRowData("From", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER, PduFieldCatalog.incomingMmsSpecs[3]))
-                                add(PduRowData("X-Mms-Message-Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD, PduFieldCatalog.incomingMmsSpecs[4]))
-                                if (ev.contentLocation.isNotBlank()) {
-                                    add(PduRowData("X-Mms-Content-Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON, PduFieldCatalog.incomingMmsSpecs[5]))
-                                }
-                            }
-                        }
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable { expandedCards[key] = !expanded },
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("${ev.messageType} • ${ev.sizeBytes} bytes", style = MaterialTheme.typography.titleSmall, color = Color(0xFFEA80FC), modifier = Modifier.weight(1f))
-                                    StatusPill("WAP-PUSH", Color(0xFF64B5F6))
-                                    CopyStatusIcon(
-                                        copied = copiedKeys["$key:copy"] == true,
-                                        desc = "Copy MMS",
-                                        onClick = { triggerCopy("$key:copy", "MMS Event", formatMmsTsv(ev)) }
-                                    )
-                                    IconButton(onClick = { expandedCards[key] = !expanded }, modifier = Modifier.size(32.dp)) {
-                                        Icon(
-                                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                            contentDescription = if (expanded) "Collapse" else "Expand"
-                                        )
-                                    }
-                                }
-                                AnimatedVisibility(visible = expanded) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        PduBreakoutRows(
-                                            cardKey = key,
-                                            rows = mmsRows,
-                                            expandedSmscRows = expandedSmscRows,
-                                            copiedKeys = copiedKeys,
-                                            onCopy = ::triggerCopy,
-                                            onInfo = { activeInfo = it }
-                                        )
-                                        if (ev.rawHex.isNotBlank()) {
-                                            Text(
-                                                ev.rawHex,
-                                                fontFamily = FontFamily.Monospace,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.clickable { triggerCopy("$key:hex", "MMS HEX", ev.rawHex) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            OutlinedButton(
+                onClick = {
+                    val allSelected = unifiedItems.isNotEmpty() && unifiedItems.all { selected[it.stableKey] == true }
+                    unifiedItems.forEach { selected[it.stableKey] = !allSelected }
                 }
-                FieldReferenceSection(
-                    title = "Incoming MMS (M-Notification.ind / M-Retrieve.conf / M-Delivery.ind)",
-                    specs = PduFieldCatalog.incomingMmsSpecs,
-                    copiedKeys = copiedKeys,
-                    onCopy = ::triggerCopy,
-                    onInfo = { activeInfo = it }
-                )
-            }
-            LabProtocol.STATUS_REPORT -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LabFilter.entries.forEach { option ->
-                        FilterChip(
-                            selected = filter == option,
-                            onClick = { filter = option },
-                            label = { Text(option.name) }
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val allSelected = filteredReports.isNotEmpty() && filteredReports.all { selected[it.id] == true }
-                            filteredReports.forEach { selected[it.id] = !allSelected }
-                        }
-                    ) { Text("Toggle All") }
-                    OutlinedButton(
-                        onClick = {
-                            val anyExpanded = filteredReports.any { expandedCards["r_${it.id}"] ?: true }
-                            filteredReports.forEach { expandedCards["r_${it.id}"] = !anyExpanded }
-                        }
-                    ) { Text("Expand/Collapse") }
+            ) { Text("Toggle All") }
+            OutlinedButton(
+                onClick = {
+                    val anyExpanded = unifiedItems.any { expandedCards[it.stableKey] ?: true }
+                    unifiedItems.forEach { expandedCards[it.stableKey] = !anyExpanded }
                 }
+            ) { Text("Expand/Collapse") }
+        }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExportFormat.entries.forEach { fmt ->
-                        FilterChip(
-                            selected = exportFormat == fmt,
-                            onClick = { exportFormat = fmt },
-                            label = { Text(fmt.name) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF00E5FF).copy(alpha = 0.2f)
-                            )
-                        )
-                    }
-                }
+        if (unifiedItems.isEmpty()) {
+            Text(
+                "No captures match the current filter. Send an SMS with delivery report enabled or tap Hex to inject a raw PDU.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
-                if (filteredReports.isEmpty()) {
-                    Text(
-                        "No delivery reports match the current filter. Send an SMS with Request Delivery Report enabled or tap Hex to decode a raw PDU.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        // Single unified chronological feed across SR, SMS-DELIVER, and MMS
+        unifiedItems.forEach { item ->
+            val cardKey = item.stableKey
+            val expanded = expandedCards[cardKey] ?: true
 
-                filteredReports.forEach { entry ->
-                    val cardKey = "r_${entry.id}"
-                    val expanded = expandedCards[cardKey] ?: true
+            when (item) {
+                is UnifiedLabItem.Sr -> {
+                    val entry = item.record
                     val rawHex = entry.rawPduHex
                     val badgeColor = statusBadgeColor(entry.statusCode)
                     val telemetry = remember(entry.messageBody) { analyzeTextTelemetry(entry.messageBody) }
@@ -1231,123 +814,83 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (rawHex.isNullOrBlank()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Checkbox(checked = selected[entry.id] == true, onCheckedChange = { selected[entry.id] = it })
-                                        Column {
-                                            Text("To: ${entry.destination}", style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                "${telemetry.encodingHint} • ${telemetry.charCount} chars • ~${telemetry.segmentEstimate} seg",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            if (entry.messageBody.isNotBlank()) Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
-                                            Text("Sent • Awaiting SMS-STATUS-REPORT PDU", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFCA28))
-                                        }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
+                                    Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
+                                        val decoded = rawHex?.takeIf { it.isNotBlank() }?.let { StatusReportDecoder.decodeHex(it) }
+                                        Text(
+                                            if (decoded != null) "${decoded.statusLabel} • MsgRef ${decoded.messageRef}" else "To: ${entry.destination}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = badgeColor
+                                        )
+                                        Text(
+                                            "SR • To: ${entry.destination} • ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                        if (entry.messageBody.isNotBlank()) Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    StatusPill(entry.statusBadge, badgeColor)
-                                    CopyStatusIcon(
-                                        copied = copiedKeys["$cardKey:pending"] == true,
-                                        desc = "Copy",
-                                        onClick = {
-                                            triggerCopy(
-                                                "$cardKey:pending",
-                                                "Sent Record",
-                                                "To: ${entry.destination}\nBody: ${entry.messageBody}"
-                                            )
-                                        }
+                                }
+                                StatusPill(entry.statusBadge, badgeColor)
+                                CopyStatusIcon(
+                                    copied = copiedKeys["$cardKey:table"] == true,
+                                    desc = "Copy SR",
+                                    onClick = { triggerCopy("$cardKey:table", "Status Report", formatSrTsv(entry)) }
+                                )
+                                IconButton(onClick = { DeliveryReportStore.delete(entry.id) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete SR", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { expandedCards[cardKey] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (expanded) "Collapse" else "Expand"
                                     )
                                 }
-                            } else {
-                                val decoded = remember(rawHex) { StatusReportDecoder.decodeHex(rawHex) }
-                                val sentHex = remember(entry.messageBody) { textToPduHex(entry.messageBody) }
-                                val rows = remember(rawHex, decoded, entry.messageBody, sentHex) {
-                                    buildList {
-                                        if (entry.messageBody.isNotBlank()) {
-                                            add(
-                                                PduRowData(
-                                                    field = "SENT_TEXT",
-                                                    pduSlice = "UTF8:${sentHex.length / 2}B",
-                                                    decodedValue = entry.messageBody,
-                                                    colorTag = PduSectionColor.MAGENTA,
-                                                    spec = PduFieldSpec(
-                                                        key = "SENT_TEXT",
-                                                        title = "Submitted Payload Text",
-                                                        hexSlice = "UTF-8 (${telemetry.byteCountUtf8} bytes)",
-                                                        sampleValue = entry.messageBody.take(32),
-                                                        description = "Full text recorded at send time (${telemetry.charCount} chars, ${telemetry.encodingHint}, ~${telemetry.segmentEstimate} SMS segment(s), limit ${telemetry.perPartLimit}/part).",
-                                                        specRef = "App Capture / 3GPP TS 23.040",
-                                                        color = PduSectionColor.MAGENTA
+                            }
+
+                            AnimatedVisibility(visible = expanded) {
+                                if (rawHex.isNullOrBlank()) {
+                                    Text(
+                                        "Sent • Awaiting SMS-STATUS-REPORT PDU",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFFFCA28)
+                                    )
+                                } else {
+                                    val decoded = remember(rawHex) { StatusReportDecoder.decodeHex(rawHex) }
+                                    val sentHex = remember(entry.messageBody) { textToPduHex(entry.messageBody) }
+                                    val rows = remember(rawHex, decoded, entry.messageBody, sentHex) {
+                                        buildList {
+                                            if (entry.messageBody.isNotBlank()) {
+                                                add(
+                                                    PduRowData(
+                                                        field = "SENT_TEXT",
+                                                        pduSlice = "UTF8:${sentHex.length / 2}B",
+                                                        decodedValue = entry.messageBody,
+                                                        colorTag = PduSectionColor.MAGENTA,
+                                                        spec = PduFieldSpec(
+                                                            key = "SENT_TEXT",
+                                                            title = "Submitted Payload Text",
+                                                            hexSlice = "UTF-8 (${telemetry.byteCountUtf8} bytes)",
+                                                            sampleValue = entry.messageBody.take(32),
+                                                            description = "Full text recorded at send time.",
+                                                            specRef = "App Capture / 3GPP TS 23.040",
+                                                            color = PduSectionColor.MAGENTA
+                                                        )
                                                     )
                                                 )
-                                            )
-                                        }
-                                        decoded.sections.forEach { sec ->
-                                            val slice = decoded.rawSlices[sec.label] ?: PduFieldCatalog.sliceFor(sec.label, decoded.rawHex)
-                                            add(PduRowData(sec.label, slice, sec.value, sec.color, PduFieldCatalog.specFor(sec.label, decoded.rawHex)))
-                                        }
-                                    }
-                                }
-                                val fullTableText = remember(rows, decoded, entry.messageBody, sentHex) {
-                                    buildString {
-                                        appendLine("Field\tPDU Slice\tDecoded\tStatus")
-                                        rows.forEach {
-                                            val exportSlice = if (it.field == "SENT_TEXT") "UTF8:$sentHex" else it.pduSlice
-                                            appendLine("${it.field}\t$exportSlice\t${it.decodedValue}\t${decoded.statusLabel}")
-                                        }
-                                        append("RAW_PDU\t${decoded.rawHex}\t${decoded.statusLabel}")
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Checkbox(checked = selected[entry.id] == true, onCheckedChange = { selected[entry.id] = it })
-                                        Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
-                                            Text(
-                                                "${decoded.statusLabel} • MsgRef ${decoded.messageRef}",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = badgeColor
-                                            )
-                                            Text(
-                                                "To: ${entry.destination} • PDU ${decoded.rawHex.length / 2}B • ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                            if (entry.messageBody.isNotBlank()) Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            decoded.sections.forEach { sec ->
+                                                val slice = decoded.rawSlices[sec.label] ?: PduFieldCatalog.sliceFor(sec.label, decoded.rawHex)
+                                                add(PduRowData(sec.label, slice, sec.value, sec.color, PduFieldCatalog.specFor(sec.label, decoded.rawHex)))
+                                            }
                                         }
                                     }
-                                    StatusPill(entry.statusBadge, badgeColor)
-                                    CopyStatusIcon(
-                                        copied = copiedKeys["$cardKey:table"] == true,
-                                        desc = "Copy table",
-                                        onClick = { triggerCopy("$cardKey:table", "Full Table", fullTableText) }
-                                    )
-                                    IconButton(onClick = { expandedCards[cardKey] = !expanded }, modifier = Modifier.size(32.dp)) {
-                                        Icon(
-                                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                            contentDescription = if (expanded) "Collapse" else "Expand"
-                                        )
-                                    }
-                                }
-
-                                AnimatedVisibility(visible = expanded) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        PduBreakoutRows(
-                                            cardKey = cardKey,
-                                            rows = rows,
-                                            expandedSmscRows = expandedSmscRows,
-                                            copiedKeys = copiedKeys,
-                                            onCopy = ::triggerCopy,
-                                            onInfo = { activeInfo = it }
-                                        )
+                                        PduBreakoutRows(cardKey, rows, expandedSmscRows, copiedKeys, ::triggerCopy) { activeInfo = it }
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1365,6 +908,173 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                 onClick = { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is UnifiedLabItem.Sms -> {
+                    val entry = item.item
+                    val telemetry = remember(entry.body) { analyzeTextTelemetry(entry.body) }
+                    val decodedSms = remember(entry.rawPduHex) { SmsDeliverDecoder.decodeHex(entry.rawPduHex) }
+                    val smsRows = remember(decodedSms, entry.body, telemetry) {
+                        buildList {
+                            if (entry.body.isNotBlank()) {
+                                add(
+                                    PduRowData(
+                                        field = "BODY",
+                                        pduSlice = "TEXT:${entry.body.length}ch",
+                                        decodedValue = entry.body,
+                                        colorTag = PduSectionColor.MAGENTA,
+                                        spec = PduFieldSpec(
+                                            key = "BODY",
+                                            title = "Decoded Message Body",
+                                            hexSlice = "${telemetry.encodingHint} (${telemetry.charCount} chars)",
+                                            sampleValue = entry.body.take(32),
+                                            description = "Captured SMS-DELIVER payload text.",
+                                            specRef = "3GPP TS 23.040",
+                                            color = PduSectionColor.MAGENTA
+                                        )
+                                    )
+                                )
+                            }
+                            decodedSms.sections.forEach { sec ->
+                                val slice = decodedSms.slices[sec.label].orEmpty().ifBlank { "—" }
+                                val catalogSpec = PduFieldCatalog.incomingSmsDeliverSpecs.firstOrNull { it.key == sec.label }
+                                    ?: PduFieldCatalog.specFor(sec.label, decodedSms.rawHex)
+                                add(PduRowData(sec.label, slice, sec.value, sec.color, catalogSpec))
+                            }
+                        }
+                    }
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
+                                    Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
+                                        Text("From: ${entry.originator} • SIM ${entry.subscriptionId}", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFFCA28))
+                                        Text(
+                                            "SMS-DELIVER • ${entry.rawPduHex.length / 2} B • ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                StatusPill("SMS-DELIVER", Color(0xFF00E5FF))
+                                CopyStatusIcon(
+                                    copied = copiedKeys["$cardKey:copy"] == true,
+                                    desc = "Copy SMS-DELIVER",
+                                    onClick = { triggerCopy("$cardKey:copy", "SMS-DELIVER", formatSmsTsv(entry)) }
+                                )
+                                IconButton(onClick = { IncomingCaptureStore.deleteSmsDeliver(entry.id) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete SMS", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { expandedCards[cardKey] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (expanded) "Collapse" else "Expand"
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = expanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    PduBreakoutRows(cardKey, smsRows, expandedSmscRows, copiedKeys, ::triggerCopy) { activeInfo = it }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            buildColorCodedHex(decodedSms.rawHex, decodedSms.sections, decodedSms.slices),
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.weight(1f).clickable { triggerCopy("$cardKey:hex", "SMS-DELIVER PDU", entry.rawPduHex) }
+                                        )
+                                        CopyStatusIcon(
+                                            copied = copiedKeys["$cardKey:hex"] == true,
+                                            desc = "Copy RAW PDU",
+                                            onClick = { triggerCopy("$cardKey:hex", "SMS-DELIVER PDU", entry.rawPduHex) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is UnifiedLabItem.Mms -> {
+                    val ev = item.event
+                    val mmsRows = remember(ev) {
+                        buildList {
+                            add(PduRowData("X-Mms-Message-Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA, PduFieldCatalog.incomingMmsSpecs[0]))
+                            add(PduRowData("X-Mms-Transaction-Id", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE, PduFieldCatalog.incomingMmsSpecs[1]))
+                            add(PduRowData("From", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER, PduFieldCatalog.incomingMmsSpecs[3]))
+                            add(PduRowData("X-Mms-Message-Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD, PduFieldCatalog.incomingMmsSpecs[4]))
+                            if (ev.contentLocation.isNotBlank()) {
+                                add(PduRowData("X-Mms-Content-Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON, PduFieldCatalog.incomingMmsSpecs[5]))
+                            }
+                        }
+                    }
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFFEA80FC).copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
+                                    Text(
+                                        "${ev.messageType} • ${ev.sizeBytes} bytes",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Color(0xFFEA80FC),
+                                        modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }
+                                    )
+                                }
+                                StatusPill("WAP-PUSH", Color(0xFF64B5F6))
+                                CopyStatusIcon(
+                                    copied = copiedKeys["$cardKey:copy"] == true,
+                                    desc = "Copy MMS",
+                                    onClick = { triggerCopy("$cardKey:copy", "MMS Event", formatMmsTsv(ev)) }
+                                )
+                                IconButton(onClick = { IncomingCaptureStore.deleteMmsEvent(ev.id) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete MMS", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { expandedCards[cardKey] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (expanded) "Collapse" else "Expand"
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = expanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    PduBreakoutRows(cardKey, mmsRows, expandedSmscRows, copiedKeys, ::triggerCopy) { activeInfo = it }
+                                    if (ev.rawHex.isNotBlank()) {
+                                        Text(
+                                            ev.rawHex,
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.clickable { triggerCopy("$cardKey:hex", "MMS HEX", ev.rawHex) }
+                                        )
                                     }
                                 }
                             }
