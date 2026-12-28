@@ -2,6 +2,8 @@ package com.ultimate.messaging.pdu
 
 data class MmsDecodeResult(
     val rawHex: String,
+    val format: String,
+    val warnings: List<String>,
     val sections: List<PduSection>,
     val slices: Map<String, String>
 )
@@ -19,10 +21,19 @@ object MmsHeaderDecoder {
         0x87 to "m-read-rec-ind",
         0x88 to "m-read-orig-ind",
         0x89 to "m-forward-req",
-        0x8A to "m-forward-conf"
+        0x8A to "m-forward-conf",
+        0x8B to "m-forward-conf (ext)",
+        0x8C to "m-mbox-store-req",
+        0x8D to "m-mbox-store-conf",
+        0x8E to "m-mbox-view-req",
+        0x8F to "m-mbox-view-conf",
+        0x90 to "m-mbox-upload-req",
+        0x91 to "m-mbox-upload-conf",
+        0x92 to "m-mbox-delete-req",
+        0x93 to "m-mbox-delete-conf"
     )
 
-    private val HEADER_NAMES = mapOf(
+    private val STANDARD_HEADER_NAMES = mapOf(
         0x81 to "Bcc",
         0x82 to "Cc",
         0x83 to "X-Mms-Content-Location",
@@ -48,34 +59,54 @@ object MmsHeaderDecoder {
         0x97 to "To",
         0x98 to "X-Mms-Transaction-Id",
         0x99 to "X-Mms-Retrieve-Status",
-        0x9A to "X-Mms-Retrieve-Text",
-        0xBE to "X-Mms-Cancel-Id"
+        0x9A to "X-Mms-Retrieve-Text"
     )
 
-    fun decodeHex(rawInput: String): MmsDecodeResult {
+    private val CUSTOM_HEADER_NAMES = mapOf(
+        0xBE to "Custom-Cancel-Id (non-standard)"
+    )
+
+    fun decodeHex(
+        rawInput: String,
+        allowCustomTags: Boolean = false
+    ): MmsDecodeResult {
         val clean = rawInput.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
-        if (clean.length < 2) {
-            return MmsDecodeResult(clean, emptyList(), emptyMap())
+        if (clean.length < 2 || clean.length % 2 != 0) {
+            return MmsDecodeResult(
+                rawHex = clean,
+                format = "invalid-hex",
+                warnings = listOf("Hex input must contain an even number of nibbles."),
+                sections = emptyList(),
+                slices = emptyMap()
+            )
         }
 
         val bytes = ByteArray(clean.length / 2) { idx ->
             clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
         }
 
+        // Check if this looks like a 3GPP SMS-DELIVER TPDU with Type 0 (Hush SMS: TP-PID == 0x40)
+        tryDecodeSmsDeliver(clean, bytes)?.let { return it }
+
         val sections = mutableListOf<PduSection>()
         val slices = linkedMapOf<String, String>()
+        val warnings = mutableListOf<String>()
         var i = 0
-        var unknownCounter = 1
+        var dupCounter = 1
 
         fun sliceHex(start: Int, endExclusive: Int): String =
             clean.substring(start * 2, minOf(endExclusive * 2, clean.length))
 
-        fun addField(label: String, value: String, start: Int, endExclusive: Int, color: PduSectionColor) {
-            val uniqueLabel = if (slices.containsKey(label)) "${label}_$unknownCounter" else label
-            if (uniqueLabel != label) unknownCounter++
-            val slice = sliceHex(start, endExclusive)
+        fun addField(
+            label: String,
+            value: String,
+            start: Int,
+            endExclusive: Int,
+            color: PduSectionColor
+        ) {
+            val uniqueLabel = if (slices.containsKey(label)) "${label}_${dupCounter++}" else label
             sections.add(PduSection(label = uniqueLabel, value = value, color = color))
-            slices[uniqueLabel] = slice
+            slices[uniqueLabel] = sliceHex(start, endExclusive)
         }
 
         while (i < bytes.size) {
@@ -84,18 +115,22 @@ object MmsHeaderDecoder {
             i++
 
             when (tag) {
-                0x8C -> { // X-Mms-Message-Type (1 octet)
+                0x8C -> { // X-Mms-Message-Type
                     if (i < bytes.size) {
                         val typeVal = bytes[i].toInt() and 0xFF
                         i++
-                        val desc = MESSAGE_TYPES[typeVal] ?: "Unknown / non-standard (0x%02X)".format(typeVal)
+                        val desc = MESSAGE_TYPES[typeVal] ?: run {
+                            warnings += "Non-standard X-Mms-Message-Type value: 0x%02X".format(typeVal)
+                            "Unknown / non-standard (0x%02X)".format(typeVal)
+                        }
                         addField("X-Mms-Message-Type", desc, start, i, PduSectionColor.MAGENTA)
                     } else {
+                        warnings += "Truncated X-Mms-Message-Type."
                         addField("X-Mms-Message-Type", "Truncated", start, i, PduSectionColor.CRIMSON)
                     }
                 }
 
-                0x8D -> { // X-Mms-MMS-Version (short-integer: 0x80 | major<<4 | minor)
+                0x8D -> { // X-Mms-MMS-Version
                     if (i < bytes.size) {
                         val v = bytes[i].toInt() and 0xFF
                         i++
@@ -104,36 +139,42 @@ object MmsHeaderDecoder {
                         val desc = if (v and 0x80 != 0) "$major.$minor (0x%02X)".format(v) else "0x%02X".format(v)
                         addField("X-Mms-MMS-Version", desc, start, i, PduSectionColor.CYAN)
                     } else {
+                        warnings += "Truncated X-Mms-MMS-Version."
                         addField("X-Mms-MMS-Version", "Truncated", start, i, PduSectionColor.CRIMSON)
                     }
                 }
 
-                0x98, // X-Mms-Transaction-Id (Text-string, NUL-terminated)
+                0x98, // X-Mms-Transaction-Id
                 0x83, // X-Mms-Content-Location
-                0x8B, // Message-ID
-                0xBE  // X-Mms-Cancel-Id
+                0x8B  // Message-ID
                 -> {
-                    val textStart = i
-                    while (i < bytes.size && (bytes[i].toInt() and 0xFF) != 0x00) {
-                        i++
-                    }
-                    val text = if (i > textStart) {
-                        bytes.copyOfRange(textStart, i).toString(Charsets.UTF_8)
-                    } else ""
-                    if (i < bytes.size && (bytes[i].toInt() and 0xFF) == 0x00) {
-                        i++ // consume NUL terminator
-                    }
-                    val name = HEADER_NAMES[tag] ?: "TAG_0x%02X".format(tag)
+                    val (text, nextIdx, terminated) = readNulString(bytes, i)
+                    if (!terminated) warnings += "Unterminated string for ${STANDARD_HEADER_NAMES[tag]}."
+                    i = nextIdx
                     val color = when (tag) {
                         0x98 -> PduSectionColor.BLUE
                         0x83 -> PduSectionColor.CRIMSON
-                        0xBE -> PduSectionColor.AMBER
                         else -> PduSectionColor.EMERALD
                     }
-                    addField(name, text.ifEmpty { "(empty)" }, start, i, color)
+                    addField(STANDARD_HEADER_NAMES.getValue(tag), text.ifEmpty { "(empty)" }, start, i, color)
                 }
 
-                0x8E -> { // X-Mms-Message-Size (Long-integer: 1 byte len + big-endian value)
+                0xBE -> {
+                    if (allowCustomTags) {
+                        val (text, nextIdx, terminated) = readNulString(bytes, i)
+                        if (!terminated) warnings += "Unterminated custom 0xBE string."
+                        i = nextIdx
+                        warnings += "Decoded non-standard tag 0xBE as custom test field."
+                        addField(CUSTOM_HEADER_NAMES.getValue(0xBE), text.ifEmpty { "(empty)" }, start, i, PduSectionColor.AMBER)
+                    } else {
+                        // Stop consuming as a known header so remaining bytes don't get mislabeled
+                        warnings += "Encountered non-standard tag 0xBE; stopped MMS header scan to avoid drift."
+                        addField("UNPARSED_TAIL", sliceHex(start, bytes.size), start, bytes.size, PduSectionColor.MUTED)
+                        break
+                    }
+                }
+
+                0x8E -> { // X-Mms-Message-Size
                     if (i < bytes.size) {
                         val len = bytes[i].toInt() and 0xFF
                         i++
@@ -145,52 +186,116 @@ object MmsHeaderDecoder {
                             i += len
                             addField("X-Mms-Message-Size", "$size bytes", start, i, PduSectionColor.EMERALD)
                         } else {
+                            warnings += "Invalid/truncated X-Mms-Message-Size."
                             val end = minOf(bytes.size, i + len)
                             i = end
                             addField("X-Mms-Message-Size", "Invalid/truncated", start, i, PduSectionColor.CRIMSON)
                         }
                     } else {
+                        warnings += "Truncated X-Mms-Message-Size."
                         addField("X-Mms-Message-Size", "Truncated", start, i, PduSectionColor.CRIMSON)
                     }
                 }
 
-                0x89 -> { // From (Value-length + token + optional address string)
+                0x89 -> { // From
                     if (i < bytes.size) {
                         val valueLen = bytes[i].toInt() and 0xFF
                         i++
                         val end = minOf(bytes.size, i + valueLen)
                         val token = if (i < end) bytes[i].toInt() and 0xFF else -1
-                        val addr = if (token == 0x80 && i + 1 < end) {
-                            bytes.copyOfRange(i + 1, end).takeWhile { it.toInt() != 0 }.toByteArray().toString(Charsets.UTF_8)
-                        } else if (token == 0x81) {
-                            "Insert-address-token"
-                        } else {
-                            "0x${sliceHex(i, end)}"
+                        val addr = when {
+                            token == 0x80 && i + 1 < end ->
+                                bytes.copyOfRange(i + 1, end).takeWhile { it.toInt() != 0 }.toByteArray().toString(Charsets.UTF_8)
+                            token == 0x81 -> "Insert-address-token"
+                            i < end -> "0x${sliceHex(i, end)}"
+                            else -> "(empty)"
                         }
                         i = end
                         addField("From", addr.ifEmpty { "(empty)" }, start, i, PduSectionColor.AMBER)
                     } else {
+                        warnings += "Truncated From header."
                         addField("From", "Truncated", start, i, PduSectionColor.CRIMSON)
                     }
                 }
 
                 else -> {
-                    // Fallback: read as NUL-terminated string if printable ASCII, otherwise emit raw byte
-                    val isKnown = HEADER_NAMES.containsKey(tag)
-                    val label = HEADER_NAMES[tag] ?: "RAW_0x%02X".format(tag)
-                    if (i < bytes.size && (bytes[i].toInt() and 0xFF) in 0x20..0x7E) {
-                        val textStart = i
-                        while (i < bytes.size && (bytes[i].toInt() and 0xFF) != 0x00) i++
-                        val str = bytes.copyOfRange(textStart, i).toString(Charsets.UTF_8)
-                        if (i < bytes.size && (bytes[i].toInt() and 0xFF) == 0x00) i++
-                        addField(label, str, start, i, if (isKnown) PduSectionColor.AMBER else PduSectionColor.MUTED)
-                    } else {
-                        addField(label, "0x%02X".format(tag), start, i, PduSectionColor.MUTED)
+                    // Unknown tag: do NOT blindly re-interpret arbitrary bytes as a new header chain
+                    val label = STANDARD_HEADER_NAMES[tag] ?: "UNKNOWN_TAG_0x%02X".format(tag)
+                    warnings += "Unknown/unhandled MMS tag 0x%02X at offset $start; remaining bytes preserved as raw tail.".format(tag)
+                    addField(label, "0x%02X".format(tag), start, start + 1, PduSectionColor.MUTED)
+                    if (i < bytes.size) {
+                        addField("UNPARSED_TAIL", sliceHex(i, bytes.size), i, bytes.size, PduSectionColor.MUTED)
                     }
+                    break
                 }
             }
         }
 
-        return MmsDecodeResult(rawHex = clean, sections = sections, slices = slices)
+        val format = if (warnings.isEmpty()) "mms-headers" else "mms-headers-with-warnings"
+        return MmsDecodeResult(
+            rawHex = clean,
+            format = format,
+            warnings = warnings,
+            sections = sections,
+            slices = slices
+        )
+    }
+
+    private fun tryDecodeSmsDeliver(cleanHex: String, bytes: ByteArray): MmsDecodeResult? {
+        // Minimal structural check for 3GPP SMS-DELIVER:
+        // [0] First octet (MTI 00 in bits 1..0)
+        // [1] OA length (in semi-octets), [2] Type-of-Address, [3..oaEnd] BCD digits
+        // [oaEnd] TP-PID (0x40 == Type 0 / Short Message Type 0 / Hush SMS)
+        // [oaEnd+1] TP-DCS, [oaEnd+2..+8] TP-SCTS (7 bytes), [oaEnd+9] TP-UDL
+        if (bytes.size < 11) return null
+        val firstOctet = bytes[0].toInt() and 0xFF
+        if ((firstOctet and 0x03) != 0x00) return null // Not SMS-DELIVER
+
+        val oaLenSemi = bytes[1].toInt() and 0xFF
+        val oaOctets = (oaLenSemi + 1) / 2
+        val pidIdx = 2 + oaOctets
+        if (pidIdx + 3 >= bytes.size) return null
+
+        val pid = bytes[pidIdx].toInt() and 0xFF
+        if (pid != 0x40) return null // Not Type 0 / Hush SMS
+
+        val dcs = bytes[pidIdx + 1].toInt() and 0xFF
+        val sctsEnd = minOf(bytes.size, pidIdx + 2 + 7)
+        val udl = if (sctsEnd < bytes.size) (bytes[sctsEnd].toInt() and 0xFF) else 0
+
+        val sections = listOf(
+            PduSection("TP-MTI", "SMS-DELIVER (0x%02X)".format(firstOctet), PduSectionColor.CYAN),
+            PduSection("TP-OA", cleanHex.substring(2, (2 + oaOctets) * 2), PduSectionColor.BLUE),
+            PduSection("TP-PID", "Type 0 / Hush SMS (0x40)", PduSectionColor.MAGENTA),
+            PduSection("TP-DCS", "0x%02X".format(dcs), PduSectionColor.EMERALD),
+            PduSection("TP-UDL", "$udl", PduSectionColor.AMBER)
+        )
+        val slices = mapOf(
+            "TP-MTI" to cleanHex.substring(0, 2),
+            "TP-OA" to cleanHex.substring(2, (2 + oaOctets) * 2),
+            "TP-PID" to cleanHex.substring(pidIdx * 2, (pidIdx + 1) * 2),
+            "TP-DCS" to cleanHex.substring((pidIdx + 1) * 2, (pidIdx + 2) * 2),
+            "TP-UDL" to cleanHex.substring(sctsEnd * 2, minOf(cleanHex.length, (sctsEnd + 1) * 2))
+        )
+        return MmsDecodeResult(
+            rawHex = cleanHex,
+            format = "sms-tpdu-type-0",
+            warnings = emptyList(),
+            sections = sections,
+            slices = slices
+        )
+    }
+
+    private data class NulStringResult(val text: String, val nextIndex: Int, val terminated: Boolean)
+
+    private fun readNulString(bytes: ByteArray, start: Int): NulStringResult {
+        var i = start
+        while (i < bytes.size && (bytes[i].toInt() and 0xFF) != 0x00) {
+            i++
+        }
+        val terminated = i < bytes.size && (bytes[i].toInt() and 0xFF) == 0x00
+        val text = if (i > start) bytes.copyOfRange(start, i).toString(Charsets.UTF_8) else ""
+        val nextIndex = if (terminated) i + 1 else i
+        return NulStringResult(text, nextIndex, terminated)
     }
 }
