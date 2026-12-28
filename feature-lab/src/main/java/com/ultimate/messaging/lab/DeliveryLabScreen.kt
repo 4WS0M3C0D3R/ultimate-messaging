@@ -268,7 +268,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         messageType = it.messageType,
                         transactionId = it.transactionId,
                         contentLocation = it.contentLocation,
-                        sizeBytes = it.sizeBytes
+                        sizeBytes = it.sizeBytes.toLong()
                     )
                 )
             }
@@ -359,7 +359,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     when (injectTarget) {
                         LabProtocol.STATUS_REPORT -> DeliveryReportStore.recordDeliveryPdu(hexDest, "Manual PDU", clean)
                         LabProtocol.SMS_DELIVER -> IncomingCaptureStore.recordSmsDeliver(hexDest, "Manual PDU", -1, clean)
-                        LabProtocol.MMS -> IncomingCaptureStore.recordMmsEvent("manual-wap", "", hexDest, "", (clean.length / 2).toLong(), -1, clean)
+                        LabProtocol.MMS -> IncomingCaptureStore.recordMmsEvent("manual-wap", "", hexDest, "", clean.length / 2, -1, clean)
                         else -> Unit
                     }
                     hexInput = ""
