@@ -68,11 +68,11 @@ import com.ultimate.messaging.pdu.CapturedSmsDeliver
 import com.ultimate.messaging.pdu.DeliveryReportRecord
 import com.ultimate.messaging.pdu.DeliveryReportStore
 import com.ultimate.messaging.pdu.IncomingCaptureStore
+import com.ultimate.messaging.pdu.MmsHeaderDecoder
 import com.ultimate.messaging.pdu.PduSection
 import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.SmsDeliverDecoder
 import com.ultimate.messaging.pdu.StatusReportDecoder
-import com.ultimate.messaging.pdu.MmsHeaderDecoder
 import kotlinx.coroutines.delay
 
 private enum class ExportFormat { TSV, JSON }
@@ -390,8 +390,9 @@ private fun PduBreakoutRows(
         val rowKey = "$cardKey:r$rIdx"
         val isSmscField = row.field == "SMSC" || row.field == "SCA" || row.field.contains("SMSC", ignoreCase = true)
         val smscDecoded = if (isSmscField) {
-            remember(row.pduSlice, row.decodedValue) { bestSmscDecode(row.pduSlice, row.decodedValue) }
+            bestSmscDecode(row.pduSlice, row.decodedValue)
         } else null
+
         val smscExpanded = expandedSmscRows[rowKey] == true
 
         Row(
@@ -796,7 +797,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             ) { Text("Toggle All") }
             OutlinedButton(
                 onClick = {
-                    val anyExpanded = unifiedItems.any { expandedCards[it.stableKey] ?: true }
+                    val anyExpanded = unifiedItems.any { expandedCards[it.stableKey] == true }
                     unifiedItems.forEach { expandedCards[it.stableKey] = !anyExpanded }
                 }
             ) { Text("Expand/Collapse") }
@@ -821,6 +822,9 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     val rawHex = entry.rawPduHex
                     val badgeColor = statusBadgeColor(entry.statusCode)
                     val telemetry = remember(entry.messageBody) { analyzeTextTelemetry(entry.messageBody) }
+                    val decodedSr = remember(rawHex) {
+                        rawHex?.takeIf { it.isNotBlank() }?.let { StatusReportDecoder.decodeHex(it) }
+                    }
 
                     Card(
                         modifier = Modifier
@@ -837,9 +841,8 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                     Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
                                     Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
-                                        val decoded = rawHex?.takeIf { it.isNotBlank() }?.let { StatusReportDecoder.decodeHex(it) }
                                         Text(
-                                            if (decoded != null) "${decoded.statusLabel} • MsgRef ${decoded.messageRef}" else "To: ${entry.destination}",
+                                            decodedSr?.let { "${it.statusLabel} • MsgRef ${it.messageRef}" } ?: "To: ${entry.destination}",
                                             style = MaterialTheme.typography.titleMedium,
                                             color = badgeColor
                                         )
@@ -868,16 +871,16 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                             }
 
                             AnimatedVisibility(visible = expanded) {
-                                if (rawHex.isNullOrBlank()) {
+                                val decoded = decodedSr
+                                if (decoded == null) {
                                     Text(
                                         "Sent • Awaiting SMS-STATUS-REPORT PDU",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFFFFCA28)
                                     )
                                 } else {
-                                    val decoded = remember(rawHex) { StatusReportDecoder.decodeHex(rawHex) }
                                     val sentHex = remember(entry.messageBody) { textToPduHex(entry.messageBody) }
-                                    val rows = remember(rawHex, decoded, entry.messageBody, sentHex) {
+                                    val rows = remember(decoded, entry.messageBody, sentHex) {
                                         buildList {
                                             if (entry.messageBody.isNotBlank()) {
                                                 add(
@@ -1032,14 +1035,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 is UnifiedLabItem.Mms -> {
                     val ev = item.event
                     val decodedMms = remember(ev.rawHex) {
-                        if (ev.rawHex.isNotBlank() && decodedMms != null) {
-                            Text(
-                                buildColorCodedHex(decodedMms.rawHex, decodedMms.sections, decodedMms.slices),
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.clickable { triggerCopy("$cardKey:hex", "MMS HEX", ev.rawHex) }
-                            )
-                        }
+                        ev.rawHex.takeIf { it.isNotBlank() }?.let { MmsHeaderDecoder.decodeHex(it) }
                     }
                     val mmsRows = remember(ev, decodedMms) {
                         buildList {
@@ -1059,12 +1055,70 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     add(PduRowData(sec.label, slice, sec.value, sec.color, spec))
                                 }
                             } else {
-                                add(PduRowData("X-Mms-Message-Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA, PduFieldCatalog.incomingMmsSpecs[0]))
-                                add(PduRowData("X-Mms-Transaction-Id", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE, PduFieldCatalog.incomingMmsSpecs[1]))
-                                add(PduRowData("From", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER, PduFieldCatalog.incomingMmsSpecs[3]))
-                                add(PduRowData("X-Mms-Message-Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD, PduFieldCatalog.incomingMmsSpecs[4]))
+                                val specs = PduFieldCatalog.incomingMmsSpecs
+                                fun fallbackSpec(
+                                    index: Int,
+                                    key: String,
+                                    title: String,
+                                    slice: String,
+                                    sample: String,
+                                    color: PduSectionColor
+                                ) = specs.getOrNull(index) ?: PduFieldSpec(
+                                    key = key,
+                                    title = title,
+                                    hexSlice = slice,
+                                    sampleValue = sample,
+                                    description = "Fallback MMS header field.",
+                                    specRef = "OMA-WAP-209 / WSP",
+                                    color = color
+                                )
+
+                                add(
+                                    PduRowData(
+                                        "X-Mms-Message-Type",
+                                        "0x8C",
+                                        ev.messageType,
+                                        PduSectionColor.MAGENTA,
+                                        fallbackSpec(0, "X-Mms-Message-Type", "MMS Message Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA)
+                                    )
+                                )
+                                add(
+                                    PduRowData(
+                                        "X-Mms-Transaction-Id",
+                                        "TEXT",
+                                        ev.transactionId.ifBlank { "—" },
+                                        PduSectionColor.BLUE,
+                                        fallbackSpec(1, "X-Mms-Transaction-Id", "Transaction ID", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE)
+                                    )
+                                )
+                                add(
+                                    PduRowData(
+                                        "From",
+                                        "ADDR",
+                                        ev.from.ifBlank { "—" },
+                                        PduSectionColor.AMBER,
+                                        fallbackSpec(3, "From", "Originator Address", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER)
+                                    )
+                                )
+                                add(
+                                    PduRowData(
+                                        "X-Mms-Message-Size",
+                                        "${ev.sizeBytes}B",
+                                        "${ev.sizeBytes} bytes",
+                                        PduSectionColor.EMERALD,
+                                        fallbackSpec(4, "X-Mms-Message-Size", "Message Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD)
+                                    )
+                                )
                                 if (ev.contentLocation.isNotBlank()) {
-                                    add(PduRowData("X-Mms-Content-Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON, PduFieldCatalog.incomingMmsSpecs[5]))
+                                    add(
+                                        PduRowData(
+                                            "X-Mms-Content-Location",
+                                            "URI",
+                                            ev.contentLocation,
+                                            PduSectionColor.CRIMSON,
+                                            fallbackSpec(5, "X-Mms-Content-Location", "Content Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON)
+                                        )
+                                    )
                                 }
                             }
                         }
@@ -1110,7 +1164,27 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                             AnimatedVisibility(visible = expanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     PduBreakoutRows(cardKey, mmsRows, expandedSmscRows, copiedKeys, ::triggerCopy) { activeInfo = it }
-                                    if (ev.rawHex.isNotBlank()) {
+                                    if (decodedMms != null && decodedMms.rawHex.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                buildColorCodedHex(decodedMms.rawHex, decodedMms.sections, decodedMms.slices),
+                                                fontFamily = FontFamily.Monospace,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable { triggerCopy("$cardKey:hex", "MMS HEX", decodedMms.rawHex) }
+                                            )
+                                            CopyStatusIcon(
+                                                copied = copiedKeys["$cardKey:hex"] == true,
+                                                desc = "Copy MMS HEX",
+                                                onClick = { triggerCopy("$cardKey:hex", "MMS HEX", decodedMms.rawHex) }
+                                            )
+                                        }
+                                    } else if (ev.rawHex.isNotBlank()) {
                                         Text(
                                             ev.rawHex,
                                             fontFamily = FontFamily.Monospace,
