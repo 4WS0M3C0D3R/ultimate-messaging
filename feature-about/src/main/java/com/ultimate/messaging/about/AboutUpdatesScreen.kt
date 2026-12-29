@@ -423,15 +423,24 @@ fun AboutUpdatesScreen(
                 }
             }
 
+            val hasCachedApk = downloadStatus.filePath?.let { File(it).exists() } == true
             Button(
-                enabled = !isTransferring,
+                enabled = !isDownloading && (!isInstalling || hasCachedApk),
                 onClick = {
-                    if (downloadStatus.phase == DownloadPhase.READY_FOR_INSTALL && downloadStatus.filePath != null) {
+                    if ((downloadStatus.phase == DownloadPhase.READY_FOR_INSTALL ||
+                            downloadStatus.phase == DownloadPhase.INSTALLING) &&
+                        hasCachedApk
+                    ) {
                         val apk = File(downloadStatus.filePath!!)
-                        if (apk.exists()) {
-                            InAppUpdateInstaller.installApk(context, apk)
-                            return@Button
+                        val launched = InAppUpdateInstaller.installApk(context, apk)
+                        if (!launched) {
+                            Toast.makeText(
+                                context,
+                                "Enable Install unknown apps, then tap Install again",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
+                        return@Button
                     }
                     if (selectedRelation == "Downgrade") {
                         showDowngradeDialog = true

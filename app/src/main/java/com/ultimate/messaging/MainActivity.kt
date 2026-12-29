@@ -67,6 +67,7 @@ import com.ultimate.messaging.about.DownloadPhase
 import com.ultimate.messaging.call.CallLabScreen
 import com.ultimate.messaging.lab.DeliveryLabScreen
 import com.ultimate.messaging.messages.MessagesScreen
+import com.ultimate.messaging.messages.BroadcastController
 import com.ultimate.messaging.pdu.DeliveryLabPersistence
 import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.pdu.FeatureStealthPrefs
@@ -104,24 +105,46 @@ class MainActivity : AppCompatActivity() {
 
         DeliveryLabPersistence.init(applicationContext)
         FeatureStealthPrefs.init(applicationContext)
+        BroadcastController.syncRuntimeReceivers(applicationContext)
         UpdateNotifier.ensureChannel(applicationContext)
         UpdateNotifier.syncPendingFromPrefs(applicationContext)
         setContent {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current
 
-            val notifPermissionLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestPermission()
-            ) { /* optional: handle denial */ }
-
+            val permissionsLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) {
+                BroadcastController.syncRuntimeReceivers(applicationContext)
+            }
+            
             LaunchedEffect(Unit) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                val needed = buildList {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    if (ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.ACCESS_FINE_LOCATION)
+                    }
+                    if (ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.READ_PHONE_STATE
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.READ_PHONE_STATE)
+                    }
+                }
+                if (needed.isNotEmpty()) {
+                    permissionsLauncher.launch(needed.toTypedArray())
                 }
             }
             var palette by remember { mutableStateOf(ThemePalette.CYBER_AMOLED) }
@@ -134,6 +157,7 @@ class MainActivity : AppCompatActivity() {
                         Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
                             lockRequired = SecurityManager.isLockRequired(context)
                             if (!lockRequired) isUnlocked = true
+                            BroadcastController.syncRuntimeReceivers(context)
                         }
                         Lifecycle.Event.ON_STOP -> {
                             lockRequired = SecurityManager.isLockRequired(context)

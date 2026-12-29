@@ -150,17 +150,21 @@ class ApkDownloadService : Service() {
                                 forDowngrade = false
                             )
                             stopForeground(STOP_FOREGROUND_REMOVE)
-                            runCatching { InAppUpdateInstaller.installApk(applicationContext, apkFile) }
-                                .onFailure {
-                                    _status.value = DownloadStatus(
-                                        phase = DownloadPhase.READY_FOR_INSTALL,
-                                        progress = 100,
-                                        tag = tag,
-                                        filePath = apkFile.absolutePath,
-                                        message = "Downloaded ${apkFile.name} — tap to install",
-                                        forDowngrade = false
-                                    )
-                                }
+                            val launched = runCatching {
+                                InAppUpdateInstaller.installApk(applicationContext, apkFile)
+                            }.getOrDefault(false)
+                            _status.value = DownloadStatus(
+                                phase = DownloadPhase.READY_FOR_INSTALL,
+                                progress = 100,
+                                tag = tag,
+                                filePath = apkFile.absolutePath,
+                                message = if (launched) {
+                                    "Downloaded ${apkFile.name} — tap to install if dismissed"
+                                } else {
+                                    "Allow unknown apps in Settings, then tap Install"
+                                },
+                                forDowngrade = false
+                            )
                         } else {
                             _status.value = DownloadStatus(
                                 phase = DownloadPhase.READY_FOR_INSTALL,

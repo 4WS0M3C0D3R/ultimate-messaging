@@ -87,7 +87,7 @@ object InAppUpdateInstaller {
         }
     }
 
-    fun installApk(context: Context, apkFile: File) {
+    fun installApk(context: Context, apkFile: File): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
@@ -96,7 +96,7 @@ object InAppUpdateInstaller {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(settingsIntent)
-            return
+            return false
         }
 
         val uri = FileProvider.getUriForFile(
@@ -110,6 +110,7 @@ object InAppUpdateInstaller {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+        return true
     }
 
     fun uninstallApp(context: Context) {
