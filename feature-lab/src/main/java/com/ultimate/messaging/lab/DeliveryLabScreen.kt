@@ -59,8 +59,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -85,6 +85,8 @@ import com.ultimate.messaging.pdu.PduSection
 import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.SmsDeliverDecoder
 import com.ultimate.messaging.pdu.StatusReportDecoder
+import com.ultimate.messaging.specialsms.SpecialSmsDispatcher
+import com.ultimate.messaging.specialsms.SpecialSmsLogEntry
 import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.min
@@ -97,6 +99,7 @@ private enum class LabFeedProtocol(val label: String) {
     ALL("ALL"),
     STATUS_REPORT("SR"),
     SMS_DELIVER("SMS-DELIVER"),
+    SPECIAL_SMS("SPECIAL-SMS"),
     MMS("MMS"),
     CELL_BROADCAST("CELL-CB")
 }
@@ -122,6 +125,14 @@ private sealed interface UnifiedLabItem {
         override val protocol = LabFeedProtocol.SMS_DELIVER
         override val timestampMs = item.timestampMs
         override val isDecoded = item.rawPduHex.isNotBlank()
+    }
+
+    data class Special(val entry: SpecialSmsLogEntry) : UnifiedLabItem {
+        override val stableKey = "spec_${entry.id}_${entry.timestampMs}"
+        override val id = entry.id
+        override val protocol = LabFeedProtocol.SPECIAL_SMS
+        override val timestampMs = entry.timestampMs
+        override val isDecoded = entry.payloadHex.isNotBlank() || !entry.deliveryPduHex.isNullOrBlank()
     }
 
     data class Mms(val event: CapturedMmsEvent) : UnifiedLabItem {
@@ -581,6 +592,19 @@ private fun formatSrJson(entry: DeliveryReportRecord): String {
     }
 }
 
+private fun formatSpecialTsv(entry: SpecialSmsLogEntry): String = buildString {
+    appendLine("SPECIAL-SMS | #${entry.id} | ${entry.typeLabel} | To: ${entry.destination.ifBlank { "LOCAL" }} | ${entry.callbackStatus}")
+    appendLine("SUMMARY\t${entry.summary}")
+    appendLine("PREVIEW\t${entry.pduPreviewHex}")
+    if (entry.payloadHex.isNotBlank()) appendLine("PAYLOAD_HEX\t${entry.payloadHex}")
+    entry.deliveryPduHex?.takeIf { it.isNotBlank() }?.let { append("DELIVERY_PDU\t$it") }
+}
+
+private fun formatSpecialJson(entry: SpecialSmsLogEntry): String {
+    val warningsJson = entry.warnings.joinToString(prefix = "[", postfix = "]", transform = ::escapeJson)
+    return "{\"kind\":\"SPECIAL_SMS\",\"id\":${entry.id},\"timestampMs\":${entry.timestampMs},\"type\":${escapeJson(entry.typeLabel)},\"to\":${escapeJson(entry.destination)},\"status\":${escapeJson(entry.callbackStatus)},\"summary\":${escapeJson(entry.summary)},\"preview\":${escapeJson(entry.pduPreviewHex)},\"payloadHex\":${escapeJson(entry.payloadHex)},\"deliveryPduHex\":${entry.deliveryPduHex?.let(::escapeJson) ?: "null"},\"warnings\":$warningsJson}"
+}
+
 private fun formatSmsTsv(item: CapturedSmsDeliver): String {
     val t = analyzeTextTelemetry(item.body)
     val d = SmsDeliverDecoder.decodeHex(item.rawPduHex)
@@ -843,10 +867,25 @@ private fun constellationColor(label: String): Color = when (label) {
 private fun OfflineGnssRadarCard(
     snapshot: GnssRadarSnapshot,
     copied: Boolean,
+    selectedConstellation: String?,
+    onSelectConstellation: (String?) -> Unit,
     onToggleListen: () -> Unit,
     onResetAlerts: () -> Unit,
     onCopy: () -> Unit
 ) {
+    val constellations = remember(snapshot.constellationCounts, selectedConstellation) {
+        val knownOrder = listOf("GPS", "GAL", "GLO", "BDS", "NavIC", "QZSS", "SBAS")
+        val extras = snapshot.constellationCounts.keys.filterNot { it in knownOrder }.sorted()
+        (knownOrder + extras).filter {
+            (snapshot.constellationCounts[it] ?: 0) > 0 || it == selectedConstellation
+        }
+    }
+    val filteredSatellites = remember(snapshot.satellites, selectedConstellation) {
+        selectedConstellation?.let { sel ->
+            snapshot.satellites.filter { it.constellationLabel == sel }
+        } ?: snapshot.satellites
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -864,18 +903,18 @@ private fun OfflineGnssRadarCard(
                     Column {
                         Text("Offline GNSS Sky Radar", style = MaterialTheme.typography.titleMedium, color = Color(0xFF00E5FF))
                         Text(
-                            "SVs: ${snapshot.satellites.size} • Fix: ${snapshot.usedInFixCount} • ≥32 dB-Hz: ${snapshot.strongLockCount}",
+                            "SVs: ${filteredSatellites.size}/${snapshot.satellites.size} • Fix: ${filteredSatellites.count { it.usedInFix }} • ≥32 dB-Hz: ${filteredSatellites.count { it.cn0DbHz >= 32f }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(modifier = Modifier.alpha(if (snapshot.satellites.isNotEmpty()) 1f else 0.35f)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.alpha(if (filteredSatellites.isNotEmpty()) 1f else 0.35f)) {
                         CopyStatusIcon(
                             copied = copied,
                             desc = "Copy GNSS Radar",
-                            onClick = { if (snapshot.satellites.isNotEmpty()) onCopy() }
+                            onClick = { if (filteredSatellites.isNotEmpty()) onCopy() }
                         )
                     }
                     OutlinedButton(onClick = onResetAlerts) { Text("Reset Alerts") }
@@ -891,13 +930,29 @@ private fun OfflineGnssRadarCard(
                 )
             }
 
-            if (snapshot.constellationCounts.isNotEmpty()) {
+            if (snapshot.constellationCounts.isNotEmpty() || selectedConstellation != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    snapshot.constellationCounts.forEach { (label, cnt) ->
-                        StatusPill("$label:$cnt", constellationColor(label))
+                    FilterChip(
+                        selected = selectedConstellation == null,
+                        onClick = { onSelectConstellation(null) },
+                        label = { Text("ALL (${snapshot.satellites.size})") }
+                    )
+                    constellations.forEach { label ->
+                        val cnt = snapshot.constellationCounts[label] ?: 0
+                        val color = constellationColor(label)
+                        FilterChip(
+                            selected = selectedConstellation == label,
+                            onClick = { onSelectConstellation(if (selectedConstellation == label) null else label) },
+                            label = { Text("$label:$cnt") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = color.copy(alpha = 0.22f),
+                                selectedLabelColor = color
+                            )
+                        )
                     }
                 }
             }
@@ -928,7 +983,7 @@ private fun OfflineGnssRadarCard(
                     drawLine(ringColor, Offset(center.x - radius, center.y), Offset(center.x + radius, center.y), 1.dp.toPx())
                     drawLine(ringColor, Offset(center.x, center.y - radius), Offset(center.x, center.y + radius), 1.dp.toPx())
 
-                    snapshot.satellites.forEach { sv ->
+                    filteredSatellites.forEach { sv ->
                         val elClamped = sv.elevationDeg.coerceIn(0f, 90f)
                         val r = ((90f - elClamped) / 90f) * radius
                         val rad = Math.toRadians((sv.azimuthDeg - 90f).toDouble())
@@ -960,7 +1015,7 @@ private fun OfflineGnssRadarCard(
                 )
             }
 
-            snapshot.satellites.take(8).forEach { sv ->
+            filteredSatellites.take(8).forEach { sv ->
                 val color = constellationColor(sv.constellationLabel)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -985,15 +1040,28 @@ private fun OfflineGnssRadarCard(
     }
 }
 
-private fun formatGnssRadarTsv(snap: GnssRadarSnapshot): String = buildString {
-    appendLine("GNSS-RADAR | ts=${snap.lastUpdateMs} | active=${snap.active} | SVs=${snap.satellites.size} | Fix=${snap.usedInFixCount} | >=32dB=${snap.strongLockCount}")
+private fun formatGnssRadarTsv(
+    snap: GnssRadarSnapshot,
+    constellationFilter: String? = null
+): String = buildString {
+    val svs = constellationFilter?.let { sel ->
+        snap.satellites.filter { it.constellationLabel == sel }
+    } ?: snap.satellites
+    val filterTag = constellationFilter ?: "ALL"
+    appendLine(
+        "GNSS-RADAR | ts=${snap.lastUpdateMs} | active=${snap.active} | filter=$filterTag | " +
+            "SVs=${svs.size} | Fix=${svs.count { it.usedInFix }} | >=32dB=${svs.count { it.cn0DbHz >= 32f }}"
+    )
     if (snap.constellationCounts.isNotEmpty()) {
         appendLine("CONSTELLATIONS\t" + snap.constellationCounts.entries.joinToString(",") { "${it.key}:${it.value}" })
     }
     snap.lastAlertSummary?.let { appendLine("LAST_ALERT\t$it") }
-    snap.satellites.forEach { sv ->
+    svs.forEach { sv ->
         val freq = sv.carrierFreqMhz?.let { "${"%.1f".format(it)}MHz" } ?: "—"
-        appendLine("${sv.constellationLabel}#${sv.svid}\taz=${sv.azimuthDeg.toInt()}°\tel=${sv.elevationDeg.toInt()}°\tcn0=${"%.1f".format(sv.cn0DbHz)}\tfreq=$freq\tfix=${sv.usedInFix}")
+        appendLine(
+            "${sv.constellationLabel}#${sv.svid}\taz=${sv.azimuthDeg.toInt()}°\t" +
+                "el=${sv.elevationDeg.toInt()}°\tcn0=${"%.1f".format(sv.cn0DbHz)}\tfreq=$freq\tfix=${sv.usedInFix}"
+        )
     }
 }
 
@@ -1012,6 +1080,7 @@ private fun formatCellJson(log: BroadcastEventLog): String {
 private fun formatUnifiedTsv(item: UnifiedLabItem): String = when (item) {
     is UnifiedLabItem.Sr -> formatSrTsv(item.record)
     is UnifiedLabItem.Sms -> formatSmsTsv(item.item)
+    is UnifiedLabItem.Special -> formatSpecialTsv(item.entry)
     is UnifiedLabItem.Mms -> formatMmsTsv(item.event)
     is UnifiedLabItem.Cell -> formatCellTsv(item.log)
 }
@@ -1019,6 +1088,7 @@ private fun formatUnifiedTsv(item: UnifiedLabItem): String = when (item) {
 private fun formatUnifiedJson(item: UnifiedLabItem): String = when (item) {
     is UnifiedLabItem.Sr -> formatSrJson(item.record)
     is UnifiedLabItem.Sms -> formatSmsJson(item.item)
+    is UnifiedLabItem.Special -> formatSpecialJson(item.entry)
     is UnifiedLabItem.Mms -> formatMmsJson(item.event)
     is UnifiedLabItem.Cell -> formatCellJson(item.log)
 }
@@ -1028,6 +1098,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val captured by DeliveryReportStore.reports.collectAsState()
     val smsDelivers by IncomingCaptureStore.smsDelivers.collectAsState()
+    val specialHistory by SpecialSmsDispatcher.history.collectAsState()
     val mmsEvents by IncomingCaptureStore.mmsEvents.collectAsState()
     val broadcastLogs by BroadcastLogStore.events.collectAsState()
     val radarSnapshot by GnssRadarTracker.snapshot.collectAsState()
@@ -1041,6 +1112,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     var filter by remember { mutableStateOf(LabFilter.ALL) }
     var muteTowerHandovers by remember { mutableStateOf(false) }
     var showRadarCard by remember { mutableStateOf(false) }
+    var selectedConstellation by remember { mutableStateOf<String?>(null) }
     var exportFormat by remember { mutableStateOf(ExportFormat.TSV) }
     var showHexInjector by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf("") }
@@ -1072,10 +1144,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         if (copyWithToast(context, label, text)) copiedKeys[key] = true
     }
 
-    val unifiedItems = remember(captured, smsDelivers, mmsEvents, broadcastLogs, protocol, filter, muteTowerHandovers) {
+    val unifiedItems = remember(captured, smsDelivers, specialHistory, mmsEvents, broadcastLogs, protocol, filter, muteTowerHandovers) {
         val merged = buildList {
             captured.forEach { add(UnifiedLabItem.Sr(it)) }
             smsDelivers.forEach { add(UnifiedLabItem.Sms(it)) }
+            specialHistory.forEach { add(UnifiedLabItem.Special(it)) }
             mmsEvents.forEach { add(UnifiedLabItem.Mms(it)) }
             broadcastLogs.forEachIndexed { idx, log -> add(UnifiedLabItem.Cell(log, idx)) }
         }
@@ -1144,6 +1217,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         LabFeedProtocol.ALL,
                         LabFeedProtocol.STATUS_REPORT -> DeliveryReportStore.recordDeliveryPdu(hexDest, "Manual PDU", clean)
                         LabFeedProtocol.SMS_DELIVER -> IncomingCaptureStore.recordSmsDeliver(hexDest, "Manual PDU", -1, clean)
+                        LabFeedProtocol.SPECIAL_SMS -> DeliveryReportStore.recordDeliveryPdu(hexDest, "Manual Special PDU", clean)
                         LabFeedProtocol.MMS -> IncomingCaptureStore.recordMmsEvent("manual-wap", "", hexDest, "", clean.length / 2, -1, clean)
                         LabFeedProtocol.CELL_BROADCAST -> BroadcastLogStore.record(
                             BroadcastChannel.CELL_TOWER_CHANGES,
@@ -1175,9 +1249,12 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 Text("Delivery Report Lab", style = MaterialTheme.typography.headlineSmall)
                 Text(
                     buildAnnotatedString {
-                        withStyle(SpanStyle(color = Color(0xFFB0BEC5))) { append("ALL: ${captured.size + smsDelivers.size + mmsEvents.size + broadcastLogs.size} • ") }
+                        withStyle(SpanStyle(color = Color(0xFFB0BEC5))) {
+                            append("ALL: ${captured.size + smsDelivers.size + specialHistory.size + mmsEvents.size + broadcastLogs.size} • ")
+                        }
                         withStyle(SpanStyle(color = Color(0xFF00E676))) { append("SR: ${captured.size} • ") }
                         withStyle(SpanStyle(color = Color(0xFF00E5FF))) { append("SMS: ${smsDelivers.size} • ") }
+                        withStyle(SpanStyle(color = Color(0xFFFFCA28))) { append("SPEC: ${specialHistory.size} • ") }
                         withStyle(SpanStyle(color = Color(0xFFEA80FC))) { append("MMS: ${mmsEvents.size} • ") }
                         withStyle(SpanStyle(color = Color(0xFF64B5F6))) { append("CB: ${broadcastLogs.size}") }
                     },
@@ -1191,11 +1268,13 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         LabFeedProtocol.ALL -> {
                             DeliveryReportStore.clearAll()
                             IncomingCaptureStore.clearSmsDelivers()
+                            SpecialSmsDispatcher.clearHistory()
                             IncomingCaptureStore.clearMmsEvents()
                             BroadcastLogStore.clear()
                         }
                         LabFeedProtocol.STATUS_REPORT -> DeliveryReportStore.clearAll()
                         LabFeedProtocol.SMS_DELIVER -> IncomingCaptureStore.clearSmsDelivers()
+                        LabFeedProtocol.SPECIAL_SMS -> SpecialSmsDispatcher.clearHistory()
                         LabFeedProtocol.MMS -> IncomingCaptureStore.clearMmsEvents()
                         LabFeedProtocol.CELL_BROADCAST -> BroadcastLogStore.clear()
                     }
@@ -1248,12 +1327,19 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         AnimatedVisibility(visible = showRadarCard) {
             OfflineGnssRadarCard(
                 snapshot = radarSnapshot,
+                copied = copiedKeys["gnss_radar_copy"] == true,
+                selectedConstellation = selectedConstellation,
+                onSelectConstellation = { selectedConstellation = it },
                 onToggleListen = {
                     if (radarSnapshot.active) GnssRadarTracker.stop() else GnssRadarTracker.start(context)
                 },
                 onResetAlerts = { GnssRadarTracker.resetAlertHistory() },
                 onCopy = {
-                    triggerCopy("gnss_radar_copy", "GNSS Radar", formatGnssRadarTsv(radarSnapshot))
+                    triggerCopy(
+                        "gnss_radar_copy",
+                        "GNSS Radar",
+                        formatGnssRadarTsv(radarSnapshot, selectedConstellation)
+                    )
                 }
             )
         }
@@ -1442,6 +1528,93 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             buildColorCodedLabeledValue("Timestamp", entry.timestampMs.toString(), Color(0xFF90A4AE)),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is UnifiedLabItem.Special -> {
+                    val entry = item.entry
+                    val accent = when {
+                        entry.callbackStatus.startsWith("DELIVERED") -> Color(0xFF00E676)
+                        entry.callbackStatus.contains("ERR") || entry.callbackStatus == "FAILED" || entry.callbackStatus == "PERM_DENIED" -> Color(0xFFFF5252)
+                        else -> Color(0xFFFFCA28)
+                    }
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
+                                    Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
+                                        Text(
+                                            "${entry.typeLabel} • ${entry.destination.ifBlank { "LOCAL" }}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = accent
+                                        )
+                                        Text(
+                                            entry.summary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                CardTimestamp(entry.timestampMs)
+                                StatusPill(entry.callbackStatus, accent)
+                                CopyStatusIcon(
+                                    copied = copiedKeys["$cardKey:copy"] == true,
+                                    desc = "Copy Special SMS",
+                                    onClick = { triggerCopy("$cardKey:copy", "Special SMS", formatSpecialTsv(entry)) }
+                                )
+                                IconButton(onClick = { expandedCards[cardKey] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (expanded) "Collapse" else "Expand"
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = expanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        buildColorCodedLabeledValue("ReqID", entry.id.toString(), Color(0xFF64B5F6)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Text(
+                                        buildColorCodedLabeledValue("Preview", entry.pduPreviewHex, Color(0xFF00E5FF)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    if (entry.payloadHex.isNotBlank()) {
+                                        Text(
+                                            buildColorCodedLabeledValue("Payload", entry.payloadHex, Color(0xFFEA80FC)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                    entry.deliveryPduHex?.takeIf { it.isNotBlank() }?.let { delivHex ->
+                                        Text(
+                                            buildColorCodedLabeledValue("DeliveryPDU", delivHex, Color(0xFF00E676)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                    if (entry.warnings.isNotEmpty()) {
+                                        Text(
+                                            entry.warnings.joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFFFB300)
                                         )
                                     }
                                 }

@@ -69,6 +69,18 @@
         </receiver>
 
         <receiver
+            android:name="com.ultimate.messaging.messages.DataSmsDeliverReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.intent.action.DATA_SMS_RECEIVED" />
+                <data android:scheme="sms" />
+                <data android:host="*" />
+                <data android:port="2948" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name="com.ultimate.messaging.messages.MmsDeliverReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_WAP_PUSH">

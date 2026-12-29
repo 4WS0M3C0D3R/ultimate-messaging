@@ -87,6 +87,15 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                 }
                             }
                         }
+
+                        if (isLastPart) {
+                            DeliveryReportStore.recordSentOutcome(
+                                requestId = outboxId.takeIf { it > 0L } ?: 0L,
+                                destination = dest,
+                                resultCode = resultCodeSnapshot,
+                                note = body.take(80)
+                            )
+                        }
                     }
 
                     "com.ultimate.messaging.SMS_DELIVERED",
@@ -112,6 +121,12 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                 Toast.makeText(appContext, statusMsg, Toast.LENGTH_SHORT).show()
                             }
                         } else if (resultCodeSnapshot == Activity.RESULT_OK) {
+                            DeliveryReportStore.recordDeliveryCallback(
+                                destination = dest,
+                                resultCode = Telephony.Sms.STATUS_COMPLETE,
+                                rawPduHex = null,
+                                note = body.take(80)
+                            )
                             mainHandler.post {
                                 Toast.makeText(appContext, "Delivered to $dest", Toast.LENGTH_SHORT).show()
                             }
