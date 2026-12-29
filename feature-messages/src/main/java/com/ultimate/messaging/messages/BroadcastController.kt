@@ -32,6 +32,7 @@ object BroadcastController {
 
     fun syncRuntimeReceivers(context: Context) {
         val appContext = context.applicationContext
+        BroadcastLogStore.init(appContext)
         syncSystemTelemetry(appContext)
         syncCellTowerListener(appContext)
     }
@@ -122,13 +123,13 @@ object BroadcastController {
                         BroadcastLogStore.record(
                             channel = BroadcastChannel.CELL_TOWER_CHANGES,
                             action = "HANDOVER",
-                            detail = "sub=$subId $prev -> $sig"
+                            detail = "sub=$subId $prev ->$sig"
                         )
                     } else if (prev == null) {
                         BroadcastLogStore.record(
                             channel = BroadcastChannel.CELL_TOWER_CHANGES,
                             action = "SERVING_CELL",
-                            detail = "sub=$subId $sig"
+                            detail = "sub=$subId$sig"
                         )
                     }
                 }

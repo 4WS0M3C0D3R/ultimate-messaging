@@ -63,6 +63,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.ultimate.messaging.messages.BroadcastEventLog
+import com.ultimate.messaging.messages.BroadcastLogStore
 import com.ultimate.messaging.pdu.CapturedMmsEvent
 import com.ultimate.messaging.pdu.CapturedSmsDeliver
 import com.ultimate.messaging.pdu.DeliveryReportRecord
@@ -78,17 +80,25 @@ import kotlinx.coroutines.delay
 private enum class ExportFormat { TSV, JSON }
 private enum class LabFilter { ALL, DECODED, PENDING }
 
+private enum class LabFeedProtocol(val label: String) {
+    ALL("ALL"),
+    STATUS_REPORT("SR"),
+    SMS_DELIVER("SMS-DELIVER"),
+    MMS("MMS"),
+    CELL_BROADCAST("CELL-CB")
+}
+
 private sealed interface UnifiedLabItem {
     val stableKey: String
     val id: Long
-    val protocol: LabProtocol
+    val protocol: LabFeedProtocol
     val timestampMs: Long
     val isDecoded: Boolean
 
     data class Sr(val record: DeliveryReportRecord) : UnifiedLabItem {
         override val stableKey = "sr_${record.id}"
         override val id = record.id
-        override val protocol = LabProtocol.STATUS_REPORT
+        override val protocol = LabFeedProtocol.STATUS_REPORT
         override val timestampMs = record.timestampMs
         override val isDecoded = !record.rawPduHex.isNullOrBlank()
     }
@@ -96,7 +106,7 @@ private sealed interface UnifiedLabItem {
     data class Sms(val item: CapturedSmsDeliver) : UnifiedLabItem {
         override val stableKey = "sms_${item.id}"
         override val id = item.id
-        override val protocol = LabProtocol.SMS_DELIVER
+        override val protocol = LabFeedProtocol.SMS_DELIVER
         override val timestampMs = item.timestampMs
         override val isDecoded = item.rawPduHex.isNotBlank()
     }
@@ -104,9 +114,17 @@ private sealed interface UnifiedLabItem {
     data class Mms(val event: CapturedMmsEvent) : UnifiedLabItem {
         override val stableKey = "mms_${event.id}"
         override val id = event.id
-        override val protocol = LabProtocol.MMS
+        override val protocol = LabFeedProtocol.MMS
         override val timestampMs = event.timestampMs
         override val isDecoded = event.rawHex.isNotBlank() || event.contentLocation.isNotBlank()
+    }
+
+    data class Cell(val log: BroadcastEventLog, val index: Int) : UnifiedLabItem {
+        override val stableKey = "cb_${log.timestampMs}_${log.channel.name}_$index"
+        override val id = log.timestampMs
+        override val protocol = LabFeedProtocol.CELL_BROADCAST
+        override val timestampMs = log.timestampMs
+        override val isDecoded = log.detail.isNotBlank()
     }
 }
 
@@ -445,8 +463,10 @@ private fun PduBreakoutRows(
             CopyStatusIcon(
                 copied = copiedKeys["$rowKey:all"] == true,
                 desc = "Copy row",
-                onClick = { val exportDecoded = if (isSmscField) smscDisplayDecoded else row.decodedValue
-                    onCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t$exportDecoded") },
+                onClick = {
+                    val exportDecoded = if (isSmscField) smscDisplayDecoded else row.decodedValue
+                    onCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t$exportDecoded")
+                },
                 modifier = Modifier.weight(0.14f)
             )
         }
@@ -585,16 +605,24 @@ private fun formatMmsJson(ev: CapturedMmsEvent): String {
     return "{\"kind\":\"MMS\",\"id\":${ev.id},\"timestampMs\":${ev.timestampMs},\"type\":${escapeJson(ev.messageType)},\"txId\":${escapeJson(ev.transactionId)},\"from\":${escapeJson(ev.from)},\"size\":${ev.sizeBytes},\"url\":${escapeJson(ev.contentLocation)},\"rawHex\":${escapeJson(ev.rawHex)},\"fields\":$fieldsJson}"
 }
 
+private fun formatCellTsv(log: BroadcastEventLog): String =
+    "CELL-CB | ${log.channel.name} | ${log.action} | ${log.detail.ifBlank { log.channel.label }}"
+
+private fun formatCellJson(log: BroadcastEventLog): String =
+    "{\"kind\":\"CELL_BROADCAST\",\"timestampMs\":${log.timestampMs},\"channel\":${escapeJson(log.channel.name)},\"action\":${escapeJson(log.action)},\"detail\":${escapeJson(log.detail)}}"
+
 private fun formatUnifiedTsv(item: UnifiedLabItem): String = when (item) {
     is UnifiedLabItem.Sr -> formatSrTsv(item.record)
     is UnifiedLabItem.Sms -> formatSmsTsv(item.item)
     is UnifiedLabItem.Mms -> formatMmsTsv(item.event)
+    is UnifiedLabItem.Cell -> formatCellTsv(item.log)
 }
 
 private fun formatUnifiedJson(item: UnifiedLabItem): String = when (item) {
     is UnifiedLabItem.Sr -> formatSrJson(item.record)
     is UnifiedLabItem.Sms -> formatSmsJson(item.item)
     is UnifiedLabItem.Mms -> formatMmsJson(item.event)
+    is UnifiedLabItem.Cell -> formatCellJson(item.log)
 }
 
 @Composable
@@ -603,18 +631,23 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val captured by DeliveryReportStore.reports.collectAsState()
     val smsDelivers by IncomingCaptureStore.smsDelivers.collectAsState()
     val mmsEvents by IncomingCaptureStore.mmsEvents.collectAsState()
+    val broadcastLogs by BroadcastLogStore.events.collectAsState()
 
     val selected = remember { mutableStateMapOf<String, Boolean>() }
     val expandedCards = remember { mutableStateMapOf<String, Boolean>() }
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     val expandedSmscRows = remember { mutableStateMapOf<String, Boolean>() }
     var activeInfo by remember { mutableStateOf<PduFieldSpec?>(null) }
-    var protocol by remember { mutableStateOf(LabProtocol.ALL) }
+    var protocol by remember { mutableStateOf(LabFeedProtocol.ALL) }
     var filter by remember { mutableStateOf(LabFilter.ALL) }
     var exportFormat by remember { mutableStateOf(ExportFormat.TSV) }
     var showHexInjector by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf("") }
     var hexDest by remember { mutableStateOf("+91") }
+
+    LaunchedEffect(context) {
+        BroadcastLogStore.init(context)
+    }
 
     LaunchedEffect(protocol, filter) {
         selected.clear()
@@ -632,15 +665,16 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         if (copyWithToast(context, label, text)) copiedKeys[key] = true
     }
 
-    val unifiedItems = remember(captured, smsDelivers, mmsEvents, protocol, filter) {
+    val unifiedItems = remember(captured, smsDelivers, mmsEvents, broadcastLogs, protocol, filter) {
         val merged = buildList {
             captured.forEach { add(UnifiedLabItem.Sr(it)) }
             smsDelivers.forEach { add(UnifiedLabItem.Sms(it)) }
             mmsEvents.forEach { add(UnifiedLabItem.Mms(it)) }
+            broadcastLogs.forEachIndexed { idx, log -> add(UnifiedLabItem.Cell(log, idx)) }
         }
         merged
             .filter { item ->
-                val protocolOk = protocol == LabProtocol.ALL || item.protocol == protocol
+                val protocolOk = protocol == LabFeedProtocol.ALL || item.protocol == protocol
                 val filterOk = when (filter) {
                     LabFilter.ALL -> true
                     LabFilter.DECODED -> item.isDecoded
@@ -697,10 +731,15 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         return@Button
                     }
                     when (protocol) {
-                        LabProtocol.ALL,
-                        LabProtocol.STATUS_REPORT -> DeliveryReportStore.recordDeliveryPdu(hexDest, "Manual PDU", clean)
-                        LabProtocol.SMS_DELIVER -> IncomingCaptureStore.recordSmsDeliver(hexDest, "Manual PDU", -1, clean)
-                        LabProtocol.MMS -> IncomingCaptureStore.recordMmsEvent("manual-wap", "", hexDest, "", clean.length / 2, -1, clean)
+                        LabFeedProtocol.ALL,
+                        LabFeedProtocol.STATUS_REPORT -> DeliveryReportStore.recordDeliveryPdu(hexDest, "Manual PDU", clean)
+                        LabFeedProtocol.SMS_DELIVER -> IncomingCaptureStore.recordSmsDeliver(hexDest, "Manual PDU", -1, clean)
+                        LabFeedProtocol.MMS -> IncomingCaptureStore.recordMmsEvent("manual-wap", "", hexDest, "", clean.length / 2, -1, clean)
+                        LabFeedProtocol.CELL_BROADCAST -> BroadcastLogStore.record(
+                            com.ultimate.messaging.messages.BroadcastChannel.CELL_TOWER_CHANGES,
+                            "MANUAL_HEX",
+                            clean
+                        )
                     }
                     hexInput = ""
                     showHexInjector = false
@@ -725,7 +764,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             Column {
                 Text("Delivery Report Lab", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "ALL: ${captured.size + smsDelivers.size + mmsEvents.size} • SR: ${captured.size} • SMS: ${smsDelivers.size} • MMS: ${mmsEvents.size}",
+                    "ALL: ${captured.size + smsDelivers.size + mmsEvents.size + broadcastLogs.size} • SR: ${captured.size} • SMS: ${smsDelivers.size} • MMS: ${mmsEvents.size} • CB: ${broadcastLogs.size}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -734,14 +773,16 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 OutlinedButton(onClick = { showHexInjector = true }) { Text("Hex") }
                 IconButton(onClick = {
                     when (protocol) {
-                        LabProtocol.ALL -> {
+                        LabFeedProtocol.ALL -> {
                             DeliveryReportStore.clearAll()
                             IncomingCaptureStore.clearSmsDelivers()
                             IncomingCaptureStore.clearMmsEvents()
+                            BroadcastLogStore.clear()
                         }
-                        LabProtocol.STATUS_REPORT -> DeliveryReportStore.clearAll()
-                        LabProtocol.SMS_DELIVER -> IncomingCaptureStore.clearSmsDelivers()
-                        LabProtocol.MMS -> IncomingCaptureStore.clearMmsEvents()
+                        LabFeedProtocol.STATUS_REPORT -> DeliveryReportStore.clearAll()
+                        LabFeedProtocol.SMS_DELIVER -> IncomingCaptureStore.clearSmsDelivers()
+                        LabFeedProtocol.MMS -> IncomingCaptureStore.clearMmsEvents()
+                        LabFeedProtocol.CELL_BROADCAST -> BroadcastLogStore.clear()
                     }
                     selected.clear()
                     Toast.makeText(context, "Cleared ${protocol.label}", Toast.LENGTH_SHORT).show()
@@ -770,7 +811,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LabProtocol.entries.forEach { item ->
+            LabFeedProtocol.entries.forEach { item ->
                 FilterChip(
                     selected = protocol == item,
                     onClick = { protocol = item },
@@ -823,7 +864,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        // Single unified chronological feed across SR, SMS-DELIVER, and MMS
         unifiedItems.forEach { item ->
             val cardKey = item.stableKey
             val expanded = expandedCards[cardKey] ?: false
@@ -1085,52 +1125,12 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     color = color
                                 )
 
-                                add(
-                                    PduRowData(
-                                        "X-Mms-Message-Type",
-                                        "0x8C",
-                                        ev.messageType,
-                                        PduSectionColor.MAGENTA,
-                                        fallbackSpec(0, "X-Mms-Message-Type", "MMS Message Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA)
-                                    )
-                                )
-                                add(
-                                    PduRowData(
-                                        "X-Mms-Transaction-Id",
-                                        "TEXT",
-                                        ev.transactionId.ifBlank { "—" },
-                                        PduSectionColor.BLUE,
-                                        fallbackSpec(1, "X-Mms-Transaction-Id", "Transaction ID", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE)
-                                    )
-                                )
-                                add(
-                                    PduRowData(
-                                        "From",
-                                        "ADDR",
-                                        ev.from.ifBlank { "—" },
-                                        PduSectionColor.AMBER,
-                                        fallbackSpec(3, "From", "Originator Address", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER)
-                                    )
-                                )
-                                add(
-                                    PduRowData(
-                                        "X-Mms-Message-Size",
-                                        "${ev.sizeBytes}B",
-                                        "${ev.sizeBytes} bytes",
-                                        PduSectionColor.EMERALD,
-                                        fallbackSpec(4, "X-Mms-Message-Size", "Message Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD)
-                                    )
-                                )
+                                add(PduRowData("X-Mms-Message-Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA, fallbackSpec(0, "X-Mms-Message-Type", "MMS Message Type", "0x8C", ev.messageType, PduSectionColor.MAGENTA)))
+                                add(PduRowData("X-Mms-Transaction-Id", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE, fallbackSpec(1, "X-Mms-Transaction-Id", "Transaction ID", "TEXT", ev.transactionId.ifBlank { "—" }, PduSectionColor.BLUE)))
+                                add(PduRowData("From", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER, fallbackSpec(3, "From", "Originator Address", "ADDR", ev.from.ifBlank { "—" }, PduSectionColor.AMBER)))
+                                add(PduRowData("X-Mms-Message-Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD, fallbackSpec(4, "X-Mms-Message-Size", "Message Size", "${ev.sizeBytes}B", "${ev.sizeBytes} bytes", PduSectionColor.EMERALD)))
                                 if (ev.contentLocation.isNotBlank()) {
-                                    add(
-                                        PduRowData(
-                                            "X-Mms-Content-Location",
-                                            "URI",
-                                            ev.contentLocation,
-                                            PduSectionColor.CRIMSON,
-                                            fallbackSpec(5, "X-Mms-Content-Location", "Content Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON)
-                                        )
-                                    )
+                                    add(PduRowData("X-Mms-Content-Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON, fallbackSpec(5, "X-Mms-Content-Location", "Content Location", "URI", ev.contentLocation, PduSectionColor.CRIMSON)))
                                 }
                             }
                         }
@@ -1204,6 +1204,61 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             modifier = Modifier.clickable { triggerCopy("$cardKey:hex", "MMS HEX", ev.rawHex) }
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is UnifiedLabItem.Cell -> {
+                    val log = item.log
+                    val accent = Color(0xFF64B5F6)
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
+                                    Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
+                                        Text(
+                                            "${log.channel.name} • ${log.action}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = accent
+                                        )
+                                        Text(
+                                            log.detail.ifBlank { log.channel.label },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                                StatusPill("CELL-CB", accent)
+                                CopyStatusIcon(
+                                    copied = copiedKeys["$cardKey:copy"] == true,
+                                    desc = "Copy cell broadcast",
+                                    onClick = { triggerCopy("$cardKey:copy", "Cell Broadcast", formatCellTsv(log)) }
+                                )
+                                IconButton(onClick = { expandedCards[cardKey] = !expanded }, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (expanded) "Collapse" else "Expand"
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = expanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Channel: ${log.channel.label}", style = MaterialTheme.typography.bodySmall)
+                                    Text("Action: ${log.action}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    Text("Detail: ${log.detail.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    Text("Timestamp: ${log.timestampMs}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }

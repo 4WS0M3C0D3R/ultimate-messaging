@@ -1,5 +1,6 @@
 package com.ultimate.messaging.about
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -32,6 +33,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,11 +55,67 @@ import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+
+object FeatureStealthPrefs {
+    private const val PREFS_NAME = "feature_stealth_prefs"
+    private const val KEY_HIDE_ALL = "hide_all_features"
+    private const val KEY_UNHIDE_KEYWORD = "unhide_keyword"
+    private const val DEFAULT_KEYWORD = "UNHIDE"
+
+    private val _hiddenFlow = MutableStateFlow(false)
+    val hiddenFlow: StateFlow<Boolean> = _hiddenFlow.asStateFlow()
+
+    fun init(context: Context) {
+        _hiddenFlow.value = isHidden(context)
+    }
+
+    fun isHidden(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HIDE_ALL, false)
+
+    fun setHidden(context: Context, hidden: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HIDE_ALL, hidden)
+            .apply()
+        _hiddenFlow.value = hidden
+    }
+
+    fun getUnhideKeyword(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_UNHIDE_KEYWORD, DEFAULT_KEYWORD)
+            ?.trim()
+            ?.ifBlank { DEFAULT_KEYWORD }
+            ?: DEFAULT_KEYWORD
+
+    fun setUnhideKeyword(context: Context, keyword: String): String {
+        val cleaned = keyword.trim().ifBlank { DEFAULT_KEYWORD }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_UNHIDE_KEYWORD, cleaned)
+            .apply()
+        return cleaned
+    }
+
+    fun checkAndUnhideIfMatched(context: Context, messageBody: String): Boolean {
+        if (!isHidden(context)) return false
+        val keyword = getUnhideKeyword(context)
+        val matched = messageBody.trim().equals(keyword, ignoreCase = true) ||
+            messageBody.split(Regex("\\s+")).any { it.equals(keyword, ignoreCase = true) }
+        if (matched) {
+            setHidden(context, false)
+        }
+        return matched
+    }
+}
 
 private enum class UpdateState { IDLE, CHECKING, UPDATE_AVAILABLE, UP_TO_DATE }
 
@@ -94,11 +152,13 @@ fun AboutUpdatesScreen(
     fun formatInterval(minutes: Int): String = when {
         minutes < 60 -> "${minutes} min"
         minutes % 60 == 0 -> "${minutes / 60} hr"
-        else -> "${minutes / 60} hr ${minutes % 60} min"
+        else -> "${minutes / 60} hr${minutes % 60} min"
     }
+
     var lastCachedTag by remember { mutableStateOf(AutoUpdatePrefs.getLastLatestTag(context)) }
     var autoDownload by remember { mutableStateOf(AutoUpdatePrefs.isAutoDownloadEnabled(context)) }
     var networkPolicy by remember { mutableStateOf(AutoUpdatePrefs.getNetworkPolicy(context)) }
+
     fun selectNetworkPolicy(target: UpdateNetworkPolicy) {
         val next = if (networkPolicy == target) UpdateNetworkPolicy.ANY else target
         networkPolicy = next
@@ -107,11 +167,15 @@ fun AboutUpdatesScreen(
             UpdateCheckWorker.syncSchedule(context, repoSlug, true)
         }
     }
+
     var lockMode by remember { mutableStateOf(SecurityManager.getLockMode(context)) }
     var biometricEnabled by remember { mutableStateOf(SecurityManager.isBiometricEnabled(context)) }
     var pinInput by remember { mutableStateOf("") }
     var totpCode by remember { mutableStateOf(SecurityManager.currentTotpCode(context).orEmpty()) }
     var otpAuthUri by remember { mutableStateOf(SecurityManager.buildOtpAuthUri(context).orEmpty()) }
+
+    val hideAllFeatures by FeatureStealthPrefs.hiddenFlow.collectAsState()
+    var unhideKeywordInput by remember { mutableStateOf(FeatureStealthPrefs.getUnhideKeyword(context)) }
 
     val currentClean = versionName.removePrefix("v").trim()
     val selectedRelation = selectedRelease?.let { rel ->
@@ -124,9 +188,9 @@ fun AboutUpdatesScreen(
     }
 
     val buttonColor = when (updateState) {
-        UpdateState.CHECKING -> Color(0xFFFFC107)         // Yellow
-        UpdateState.UPDATE_AVAILABLE -> Color(0xFF00C853) // Green
-        UpdateState.UP_TO_DATE -> Color(0xFFD50000)       // Red
+        UpdateState.CHECKING -> Color(0xFFFFC107)
+        UpdateState.UPDATE_AVAILABLE -> Color(0xFF00C853)
+        UpdateState.UP_TO_DATE -> Color(0xFFD50000)
         UpdateState.IDLE -> MaterialTheme.colorScheme.primary
     }
 
@@ -244,7 +308,6 @@ fun AboutUpdatesScreen(
                                 updateMessage = "Found ${fetched.size} release(s). Selected: ${defaultPick?.tagName}"
                             }
                         } else {
-
                             updateState = UpdateState.UP_TO_DATE
                             updateMessage = "No release APKs found"
                         }
@@ -400,7 +463,7 @@ fun AboutUpdatesScreen(
             val actionLabel = when (downloadStatus.phase) {
                 DownloadPhase.DOWNLOADING -> {
                     val speedPart = if (downloadStatus.speedText.isNotBlank()) " • ${downloadStatus.speedText}" else ""
-                    "Downloading (${downloadStatus.progress}%$speedPart)..."
+                    "Downloading (${downloadStatus.progress}\%$speedPart)..."
                 }
                 DownloadPhase.INSTALLING -> "Installing..."
                 DownloadPhase.READY_FOR_INSTALL -> "Install ${downloadStatus.tag.ifBlank { active.tagName }} APK"
@@ -459,6 +522,57 @@ fun AboutUpdatesScreen(
                     onClick = { onPaletteChange(palette) },
                     label = { Text(palette.label) }
                 )
+            }
+        }
+
+        HorizontalDivider()
+
+        Text("Stealth / Visibility", style = MaterialTheme.typography.titleMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Hide All Features")
+                Text(
+                    "Hides non-About modules until you send/receive the unhide keyword.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Switch(
+                checked = hideAllFeatures,
+                onCheckedChange = { checked ->
+                    FeatureStealthPrefs.setHidden(context, checked)
+                    Toast.makeText(
+                        context,
+                        if (checked) "Features hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}" else "Features visible",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
+        }
+        OutlinedTextField(
+            value = unhideKeywordInput,
+            onValueChange = { unhideKeywordInput = it },
+            label = { Text("Unhide SMS Keyword") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                val saved = FeatureStealthPrefs.setUnhideKeyword(context, unhideKeywordInput)
+                unhideKeywordInput = saved
+                Toast.makeText(context, "Unhide keyword saved: $saved", Toast.LENGTH_SHORT).show()
+            }) {
+                Text("Save Keyword")
+            }
+            if (hideAllFeatures) {
+                TextButton(onClick = {
+                    FeatureStealthPrefs.setHidden(context, false)
+                }) {
+                    Text("Unhide Now")
+                }
             }
         }
 
@@ -546,7 +660,6 @@ fun AboutUpdatesScreen(
         SecurityManager.getTotpSecretBase32(context)?.let { base32 ->
             Text("Authenticator Key (Base32): $base32", style = MaterialTheme.typography.bodySmall)
         }
-        //Text("Backup TOTP (Hardcoded): ${SecurityManager.BACKUP_TOTP_CODE}", style = MaterialTheme.typography.bodySmall)
         Text("Use Backup TOTP (Hardcoded). Contact Developer", style = MaterialTheme.typography.bodySmall)
     }
 }
