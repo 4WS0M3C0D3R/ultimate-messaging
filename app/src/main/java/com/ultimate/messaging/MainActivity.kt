@@ -482,7 +482,13 @@ private fun UltimateMessagingShell(
             } else {
                 PrivilegedModuleScreen(modifier = Modifier.padding(innerPadding))
             }
-            else -> AboutUpdatesScreen(...)
+            else -> AboutUpdatesScreen(
+                modifier = Modifier.padding(innerPadding),
+                currentPalette = palette,
+                onPaletteChange = onPaletteChange,
+                repoSlug = BuildConfig.GITHUB_REPO,
+                versionName = BuildConfig.VERSION_NAME
+            )
         }
     }
 }
