@@ -64,6 +64,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.ultimate.messaging.pdu.DeliveryReportStore
+import com.ultimate.messaging.pdu.FeatureStealthPrefs
+import com.ultimate.messaging.pdu.StealthTarget
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -146,9 +148,14 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
     var inspectedMms by remember { mutableStateOf<SmsRecord?>(null) }
     var inspectedParts by remember { mutableStateOf<List<MmsPartInfo>>(emptyList()) }
     var showBroadcastToggles by remember { mutableStateOf(false) }
-
     val currentSubId = activeSims.getOrNull(selectedSimIndex)?.subscriptionId ?: -1
     val capturedReports by DeliveryReportStore.reports.collectAsState()
+    val hiddenTargets by FeatureStealthPrefs.hiddenTargetsFlow.collectAsState()
+    val telemetryHidden = StealthTarget.BROADCAST_TELEMETRY.id in hiddenTargets
+
+    LaunchedEffect(telemetryHidden) {
+        if (telemetryHidden) showBroadcastToggles = false
+    }
 
     LaunchedEffect(selectedFolder, currentSubId, hasSmsPerms, refreshTick, trashSortOrder) {
         isDefault = isDefaultSmsApp(context)
@@ -364,6 +371,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                         Toast.makeText(context, "SORRY :(", Toast.LENGTH_SHORT).show()
                         return@Button
                     }
+                    FeatureStealthPrefs.checkAndUnhideIfMatched(context, body)
                     val res = SmsSender.sendSms(
                         context = context,
                         destination = recipient.trim(),
@@ -419,7 +427,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
         )
     }
 
-    if (showBroadcastToggles) {
+    if (showBroadcastToggles && !telemetryHidden) {
         BroadcastTogglesDialog(onDismiss = { showBroadcastToggles = false })
     }
 
@@ -443,16 +451,15 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Messages", style = MaterialTheme.typography.headlineSmall)
-                IconButton(onClick = { refreshTick++ }) {
-                    Row {
+                Row {
+                    if (!telemetryHidden) {
                         IconButton(onClick = { showBroadcastToggles = true }) {
                             Icon(Icons.Outlined.Sensors, contentDescription = "Broadcast toggles")
                         }
-                        IconButton(onClick = { refreshTick++ }) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
-                        }
                     }
-
+                    IconButton(onClick = { refreshTick++ }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    }
                 }
             }
 

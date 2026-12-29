@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsManager
 import com.ultimate.messaging.pdu.DeliveryReportStore
+import com.ultimate.messaging.pdu.FeatureStealthPrefs
 
 object SmsSender {
     fun sendSms(
@@ -18,6 +19,7 @@ object SmsSender {
         subscriptionId: Int,
         requestDeliveryReport: Boolean
     ): Result<String> = runCatching {
+        FeatureStealthPrefs.checkAndUnhideIfMatched(context, body)
         val smsManager = if (subscriptionId >= 0) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 context.getSystemService(SmsManager::class.java).createForSubscriptionId(subscriptionId)

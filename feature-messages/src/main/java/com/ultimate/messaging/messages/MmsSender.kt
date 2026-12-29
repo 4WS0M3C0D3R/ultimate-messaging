@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import com.ultimate.messaging.pdu.FeatureStealthPrefs
 
 object MmsSender {
     const val DEFAULT_MAX_TOTAL_BYTES = 1_048_576L // 1 MB budget
@@ -27,6 +28,7 @@ object MmsSender {
         subscriptionId: Int,
         maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES
     ): Result<String> = runCatching {
+        FeatureStealthPrefs.checkAndUnhideIfMatched(context, body)
         val totalAttachmentBytes = attachments.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         require(totalAttachmentBytes <= maxTotalBytes) {
             "Attachments exceed ${maxTotalBytes / 1024} KB MMS limit (${totalAttachmentBytes / 1024} KB)"

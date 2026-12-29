@@ -66,6 +66,8 @@ import com.ultimate.messaging.lab.DeliveryLabScreen
 import com.ultimate.messaging.messages.MessagesScreen
 import com.ultimate.messaging.pdu.DeliveryLabPersistence
 import com.ultimate.messaging.pdu.ThemePalette
+import com.ultimate.messaging.pdu.FeatureStealthPrefs
+import com.ultimate.messaging.pdu.StealthTarget
 import com.ultimate.messaging.privileged.PrivilegedModuleScreen
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
@@ -98,6 +100,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         DeliveryLabPersistence.init(applicationContext)
+        FeatureStealthPrefs.init(applicationContext)
         UpdateNotifier.ensureChannel(applicationContext)
         UpdateNotifier.syncPendingFromPrefs(applicationContext)
         setContent {
@@ -426,13 +429,25 @@ private fun UltimateMessagingShell(
         )
     }
 
-    val tabs = listOf(
-        Triple("Messages", Icons.Rounded.ChatBubble, 0),
-        Triple("Lab", Icons.Rounded.Science, 1),
-        Triple("Call", Icons.Rounded.Call, 2),
-        Triple("Root/Shizuku", Icons.Rounded.Security, 3),
-        Triple("About", Icons.Rounded.Info, 4),
-    )
+    val hiddenTargets by FeatureStealthPrefs.hiddenTargetsFlow.collectAsState()
+    val labHidden = StealthTarget.LAB.id in hiddenTargets
+    val specialSmsHidden = StealthTarget.SPECIAL_SMS.id in hiddenTargets
+    val callHidden = StealthTarget.CALL.id in hiddenTargets
+    val privilegedHidden = StealthTarget.PRIVILEGED.id in hiddenTargets
+
+    val tabs = buildList {
+        add(Triple("Messages", Icons.Rounded.ChatBubble, 0))
+        if (!(labHidden && specialSmsHidden)) add(Triple("Lab", Icons.Rounded.Science, 1))
+        if (!callHidden) add(Triple("Call", Icons.Rounded.Call, 2))
+        if (!privilegedHidden) add(Triple("Root/Shizuku", Icons.Rounded.Security, 3))
+        add(Triple("About", Icons.Rounded.Info, 4))
+    }
+
+    LaunchedEffect(hiddenTargets, selectedTab) {
+        if (tabs.none { it.third == selectedTab }) {
+            onSelectTab(if (selectedTab == 4) 4 else 0)
+        }
+    }
 
     Scaffold(
         bottomBar = {
@@ -453,17 +468,21 @@ private fun UltimateMessagingShell(
             1 -> LabHubScreen(
                 modifier = Modifier.padding(innerPadding),
                 subTab = labSubTab,
-                onSelectSubTab = onSelectLabSubTab
+                onSelectSubTab = onSelectLabSubTab,
+                labHidden = labHidden,
+                specialSmsHidden = specialSmsHidden
             )
-            2 -> CallLabScreen(modifier = Modifier.padding(innerPadding))
-            3 -> PrivilegedModuleScreen(modifier = Modifier.padding(innerPadding))
-            else -> AboutUpdatesScreen(
-                modifier = Modifier.padding(innerPadding),
-                currentPalette = palette,
-                onPaletteChange = onPaletteChange,
-                repoSlug = BuildConfig.GITHUB_REPO,
-                versionName = BuildConfig.VERSION_NAME
-            )
+            2 -> if (callHidden) {
+                MessagesScreen(modifier = Modifier.padding(innerPadding))
+            } else {
+                CallLabScreen(modifier = Modifier.padding(innerPadding))
+            }
+            3 -> if (privilegedHidden) {
+                MessagesScreen(modifier = Modifier.padding(innerPadding))
+            } else {
+                PrivilegedModuleScreen(modifier = Modifier.padding(innerPadding))
+            }
+            else -> AboutUpdatesScreen(...)
         }
     }
 }
@@ -472,24 +491,35 @@ private fun UltimateMessagingShell(
 private fun LabHubScreen(
     modifier: Modifier = Modifier,
     subTab: Int,
-    onSelectSubTab: (Int) -> Unit
+    onSelectSubTab: (Int) -> Unit,
+    labHidden: Boolean,
+    specialSmsHidden: Boolean
 ) {
+    LaunchedEffect(labHidden, specialSmsHidden, subTab) {
+        if (subTab == 0 && labHidden && !specialSmsHidden) onSelectSubTab(1)
+        if (subTab == 1 && specialSmsHidden && !labHidden) onSelectSubTab(0)
+    }
+    val visibleSubTabs = buildList {
+        if (!labHidden) add(0 to "Delivery Lab")
+        if (!specialSmsHidden) add(1 to "Special SMS")
+    }
+    val activeIdx = visibleSubTabs.indexOfFirst { it.first == subTab }.coerceAtLeast(0)
+
     Column(modifier = modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(
-                selected = subTab == 0,
-                onClick = { onSelectSubTab(0) },
-                text = { Text("Delivery Lab") }
-            )
-            Tab(
-                selected = subTab == 1,
-                onClick = { onSelectSubTab(1) },
-                text = { Text("Special SMS") }
-            )
+        if (visibleSubTabs.isNotEmpty()) {
+            TabRow(selectedTabIndex = activeIdx) {
+                visibleSubTabs.forEach { (idx, title) ->
+                    Tab(
+                        selected = subTab == idx,
+                        onClick = { onSelectSubTab(idx) },
+                        text = { Text(title) }
+                    )
+                }
+            }
         }
         when (subTab) {
-            0 -> DeliveryLabScreen(modifier = Modifier.weight(1f))
-            else -> SpecialSmsScreen(modifier = Modifier.weight(1f))
+            0 -> if (!labHidden) DeliveryLabScreen(modifier = Modifier.weight(1f))
+            else -> if (!specialSmsHidden) SpecialSmsScreen(modifier = Modifier.weight(1f))
         }
     }
 }

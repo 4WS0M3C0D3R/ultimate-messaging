@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
+import com.ultimate.messaging.pdu.FeatureStealthPrefs
+import com.ultimate.messaging.pdu.StealthTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,59 +65,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
-
-object FeatureStealthPrefs {
-    private const val PREFS_NAME = "feature_stealth_prefs"
-    private const val KEY_HIDE_ALL = "hide_all_features"
-    private const val KEY_UNHIDE_KEYWORD = "unhide_keyword"
-    private const val DEFAULT_KEYWORD = "UNHIDE"
-
-    private val _hiddenFlow = MutableStateFlow(false)
-    val hiddenFlow: StateFlow<Boolean> = _hiddenFlow.asStateFlow()
-
-    fun init(context: Context) {
-        _hiddenFlow.value = isHidden(context)
-    }
-
-    fun isHidden(context: Context): Boolean =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_HIDE_ALL, false)
-
-    fun setHidden(context: Context, hidden: Boolean) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_HIDE_ALL, hidden)
-            .apply()
-        _hiddenFlow.value = hidden
-    }
-
-    fun getUnhideKeyword(context: Context): String =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_UNHIDE_KEYWORD, DEFAULT_KEYWORD)
-            ?.trim()
-            ?.ifBlank { DEFAULT_KEYWORD }
-            ?: DEFAULT_KEYWORD
-
-    fun setUnhideKeyword(context: Context, keyword: String): String {
-        val cleaned = keyword.trim().ifBlank { DEFAULT_KEYWORD }
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_UNHIDE_KEYWORD, cleaned)
-            .apply()
-        return cleaned
-    }
-
-    fun checkAndUnhideIfMatched(context: Context, messageBody: String): Boolean {
-        if (!isHidden(context)) return false
-        val keyword = getUnhideKeyword(context)
-        val matched = messageBody.trim().equals(keyword, ignoreCase = true) ||
-            messageBody.split(Regex("\\s+")).any { it.equals(keyword, ignoreCase = true) }
-        if (matched) {
-            setHidden(context, false)
-        }
-        return matched
-    }
-}
 
 private enum class UpdateState { IDLE, CHECKING, UPDATE_AVAILABLE, UP_TO_DATE }
 
@@ -174,7 +123,7 @@ fun AboutUpdatesScreen(
     var totpCode by remember { mutableStateOf(SecurityManager.currentTotpCode(context).orEmpty()) }
     var otpAuthUri by remember { mutableStateOf(SecurityManager.buildOtpAuthUri(context).orEmpty()) }
 
-    val hideAllFeatures by FeatureStealthPrefs.hiddenFlow.collectAsState()
+    val hiddenTargets by FeatureStealthPrefs.hiddenTargetsFlow.collectAsState()
     var unhideKeywordInput by remember { mutableStateOf(FeatureStealthPrefs.getUnhideKeyword(context)) }
 
     val currentClean = versionName.removePrefix("v").trim()
@@ -528,29 +477,76 @@ fun AboutUpdatesScreen(
         HorizontalDivider()
 
         Text("Stealth / Visibility", style = MaterialTheme.typography.titleMedium)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Hide All Features")
-                Text(
-                    "Hides non-About modules until you send/receive the unhide keyword.",
-                    style = MaterialTheme.typography.bodySmall
+        Text(
+            "Choose modules to hide until you send/receive the unhide keyword. Messages and Updates stay visible.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        
+        StealthTarget.entries.forEach { target ->
+            val isChecked = target.id in hiddenTargets
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val nextChecked = !isChecked
+                        FeatureStealthPrefs.setTargetHidden(context, target, nextChecked)
+                        Toast.makeText(
+                            context,
+                            if (nextChecked) {
+                                "${target.label} hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}"
+                            } else {
+                                "${target.label} visible"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = isChecked,
+                    onCheckedChange = { checked ->
+                        FeatureStealthPrefs.setTargetHidden(context, target, checked)
+                        Toast.makeText(
+                            context,
+                            if (checked) {
+                                "${target.label} hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}"
+                            } else {
+                                "${target.label} visible"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 )
+                Spacer(Modifier.width(8.dp))
+                Text(target.label)
             }
-            Switch(
-                checked = hideAllFeatures,
-                onCheckedChange = { checked ->
-                    FeatureStealthPrefs.setHidden(context, checked)
+        }
+        
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val allIds = StealthTarget.entries.map { it.id }.toSet()
+                    FeatureStealthPrefs.setHiddenTargets(context, allIds)
                     Toast.makeText(
                         context,
-                        if (checked) "Features hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}" else "Features visible",
+                        "Selected modules hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-            )
+            ) {
+                Text("Hide All")
+            }
+            if (hiddenTargets.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        FeatureStealthPrefs.unhideAll(context)
+                        Toast.makeText(context, "All modules visible", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Unhide All")
+                }
+            }
         }
         OutlinedTextField(
             value = unhideKeywordInput,
@@ -566,13 +562,6 @@ fun AboutUpdatesScreen(
                 Toast.makeText(context, "Unhide keyword saved: $saved", Toast.LENGTH_SHORT).show()
             }) {
                 Text("Save Keyword")
-            }
-            if (hideAllFeatures) {
-                TextButton(onClick = {
-                    FeatureStealthPrefs.setHidden(context, false)
-                }) {
-                    Text("Unhide Now")
-                }
             }
         }
 
