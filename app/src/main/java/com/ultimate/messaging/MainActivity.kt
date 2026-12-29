@@ -303,7 +303,7 @@ private fun LockGateScreen(
                         totpInput = it
                         errorText = null
                     },
-                    label = { Text("6-Digit 2FA Code (or Backup Code)") },
+                    label = { Text("2FA Code") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
