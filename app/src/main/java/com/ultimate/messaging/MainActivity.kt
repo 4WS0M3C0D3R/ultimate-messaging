@@ -336,10 +336,13 @@ private fun LockGateScreen(
                     val credOk = if (showCredentialField) {
                         SecurityManager.verifyCredential(context, secretInput)
                     } else {
-                        false
+                        true
                     }
-                    val totpOk = !needsTotp || SecurityManager.verifyTotp(context, trimmedTotp)
-
+                    val totpOk = if (needsTotp) {
+                        SecurityManager.verifyTotp(context, trimmedTotp)
+                    } else {
+                        true
+                    }
                     if (credOk && totpOk) {
                         secretInput = ""
                         totpInput = ""

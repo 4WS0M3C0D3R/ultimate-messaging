@@ -246,8 +246,12 @@ object SecurityManager {
     }
 
     private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun recordBiometricSuccess(context: Context) {
+        clearLockout(context)
+    }
+    
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
     private fun String.hexToBytes(): ByteArray =
