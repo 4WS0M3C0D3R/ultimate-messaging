@@ -19,18 +19,24 @@ object FeatureStealthPrefs {
     private const val KEY_UNHIDE_KEYWORD = "unhide_keyword"
     private const val DEFAULT_KEYWORD = "UNHIDE"
 
-    private val _hiddenTargetsFlow = MutableStateFlow<Set<String>>(emptySet())
-    val hiddenTargetsFlow: StateFlow<Set<String>> = _hiddenTargetsFlow.asStateFlow()
+  private val ALL_TARGET_IDS: Set<String> = StealthTarget.entries.map { it.id }.toSet()
 
-    fun init(context: Context) {
-        _hiddenTargetsFlow.value = getHiddenTargets(context)
-    }
+  private val _hiddenTargetsFlow = MutableStateFlow(ALL_TARGET_IDS)
+  val hiddenTargetsFlow: StateFlow<Set<String>> = _hiddenTargetsFlow.asStateFlow()
 
-    fun getHiddenTargets(context: Context): Set<String> =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getStringSet(KEY_HIDDEN_TARGETS, emptySet())
-            ?.toSet()
-            ?: emptySet()
+  fun init(context: Context) {
+      _hiddenTargetsFlow.value = getHiddenTargets(context)
+  }
+
+  fun getHiddenTargets(context: Context): Set<String> {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      if (!prefs.contains(KEY_HIDDEN_TARGETS)) {
+          return ALL_TARGET_IDS
+      }
+      return prefs.getStringSet(KEY_HIDDEN_TARGETS, emptySet())
+          ?.toSet()
+          ?: emptySet()
+  }
 
     fun isTargetHidden(context: Context, target: StealthTarget): Boolean =
         target.id in getHiddenTargets(context)
