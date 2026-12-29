@@ -64,8 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.ultimate.messaging.pdu.BroadcastChannel
-import com.ultimate.messaging.messages.BroadcastEventLog
-import com.ultimate.messaging.messages.BroadcastLogStore
+import com.ultimate.messaging.pdu.BroadcastEventLog
+import com.ultimate.messaging.pdu.BroadcastLogStore
 import com.ultimate.messaging.pdu.CapturedMmsEvent
 import com.ultimate.messaging.pdu.CapturedSmsDeliver
 import com.ultimate.messaging.pdu.DeliveryReportRecord
