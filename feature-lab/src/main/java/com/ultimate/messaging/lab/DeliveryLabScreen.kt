@@ -628,7 +628,7 @@ private fun CardTimestamp(timestampMs: Long) {
         text = formatCardTimestamp(timestampMs),
         style = MaterialTheme.typography.labelSmall,
         fontFamily = FontFamily.Monospace,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = Color(0xFF90A4AE),
         maxLines = 1,
         softWrap = false
     )
@@ -654,75 +654,122 @@ private fun bandLabel(band: String): String = when (band) {
     else -> band
 }
 
-private fun summarizeCellEvent(log: BroadcastEventLog): String {
+private fun rsrpColor(rsrp: Int?): Color = when {
+    rsrp == null -> Color(0xFFB0BEC5)
+    rsrp <= -101 -> Color(0xFFFF5252)
+    rsrp <= -86 -> Color(0xFFFFCA28)
+    else -> Color(0xFF00E676)
+}
+
+private fun rsrqColor(rsrq: Int?): Color = when {
+    rsrq == null -> Color(0xFFB0BEC5)
+    rsrq <= -16 -> Color(0xFFFF5252)
+    rsrq <= -11 -> Color(0xFFFFCA28)
+    else -> Color(0xFF00E676)
+}
+
+private fun sinrColor(sinr: Double?): Color = when {
+    sinr == null -> Color(0xFFB0BEC5)
+    sinr < 0.0 -> Color(0xFFFF5252)
+    sinr < 10.0 -> Color(0xFFFFCA28)
+    else -> Color(0xFF00E676)
+}
+
+private fun broadcastAccentColor(channel: BroadcastChannel, action: String): Color = when {
+    action.contains("PING_PONG") -> Color(0xFFFF5252)
+    channel == BroadcastChannel.SYSTEM_TELEMETRY -> Color(0xFFFFCA28)
+    channel == BroadcastChannel.EMERGENCY_CB -> Color(0xFFFF5252)
+    channel == BroadcastChannel.CELL_TOWER_CHANGES && action == "SERVING_CELL" -> Color(0xFF00E676)
+    channel == BroadcastChannel.CELL_TOWER_CHANGES -> Color(0xFF64B5F6)
+    else -> Color(0xFF00E5FF)
+}
+
+private fun buildColorCodedSummary(log: BroadcastEventLog): AnnotatedString {
     val d = log.detail
     val plmn = Regex("""\b\d{3}-\d{2,3}\b""").find(d)?.value
     val band = Regex("""band=([A-Za-z0-9/]+)""").find(d)?.groupValues?.getOrNull(1)
     val enbMatch = Regex("""eNB=(\d+)/LCID=(\d+)""").findAll(d).toList()
     val scope = when {
-        d.contains("INTER_TAC") || log.meta["tacScope"] == "INTER_TAC" -> "Inter-TAC"
-        d.contains("INTRA_TAC") || log.meta["tacScope"] == "INTRA_TAC" -> "Intra-TAC"
+        d.contains("INTER_TAC") || log.meta["tacScope"] == "INTER_TAC" -> "Inter-TAC" to Color(0xFFFFCA28)
+        d.contains("INTRA_TAC") || log.meta["tacScope"] == "INTRA_TAC" -> "Intra-TAC" to Color(0xFF00E676)
         else -> null
     }
     val rsrp = Regex("""rsrp=(-?\d+)dBm""").find(d)?.groupValues?.getOrNull(1)?.toIntOrNull()
     val sinr = Regex("""sinr=(-?\d+(?:\.\d+)?)dB""").find(d)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
     val rfTone = when {
-        (rsrp != null && rsrp <= -105) || (sinr != null && sinr < 0.0) -> "Edge/Noisy RF"
-        (rsrp != null && rsrp <= -95) || (sinr != null && sinr < 10.0) -> "Fair RF"
-        rsrp != null -> "Good RF"
+        (rsrp != null && rsrp <= -105) || (sinr != null && sinr < 0.0) -> "Edge/Noisy RF" to Color(0xFFFF5252)
+        (rsrp != null && rsrp <= -95) || (sinr != null && sinr < 10.0) -> "Fair RF" to Color(0xFFFFCA28)
+        rsrp != null -> "Good RF" to Color(0xFF00E676)
         else -> null
     }
-    val parts = buildList {
-        plmn?.let { add(plmnLabel(it)) }
-        band?.let { add(bandLabel(it)) }
+
+    val segments = buildList<Pair<String, Color>> {
+        plmn?.let { add(plmnLabel(it) to Color(0xFF64B5F6)) }
+        band?.let { add(bandLabel(it) to Color(0xFF00E5FF)) }
         if (enbMatch.size >= 2) {
             val (e1, l1) = enbMatch[0].destructured
             val (e2, l2) = enbMatch[1].destructured
-            add(if (e1 == e2) "Same eNB $e1 (LCID $l1→$l2)" else "eNB $e1→$e2")
+            add((if (e1 == e2) "Same eNB $e1 (LCID $l1→$l2)" else "eNB $e1→$e2") to Color(0xFFEA80FC))
         }
         scope?.let { add(it) }
-        if (log.action.contains("PING_PONG") || log.meta["pingPong"] == "true") add("Ping-Pong")
+        if (log.action.contains("PING_PONG") || log.meta["pingPong"] == "true") {
+            add("Ping-Pong" to Color(0xFFFF5252))
+        }
         rfTone?.let { add(it) }
     }
-    return if (parts.isEmpty()) log.channel.label else parts.joinToString(" • ")
+
+    if (segments.isEmpty()) {
+        val fallbackColor = if (log.channel == BroadcastChannel.SYSTEM_TELEMETRY) Color(0xFFFFCA28) else Color(0xFF00E5FF)
+        return buildAnnotatedString {
+            withStyle(SpanStyle(color = fallbackColor, fontWeight = FontWeight.Medium)) {
+                append(log.channel.label)
+            }
+        }
+    }
+
+    return buildAnnotatedString {
+        segments.forEachIndexed { idx, (label, color) ->
+            if (idx > 0) {
+                withStyle(SpanStyle(color = Color(0xFF78909C))) {
+                    append(" • ")
+                }
+            }
+            withStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold)) {
+                append(label)
+            }
+        }
+    }
 }
 
 private fun buildColorCodedCellDetail(detail: String): AnnotatedString {
     if (detail.isBlank()) return AnnotatedString("—")
     val tokenRegex = Regex(
-        """(HANDOVER_PING_PONG|PING_PONG|INTRA_TAC|INTER_TAC|eNB=\d+|LCID=\d+|band=[A-Za-z0-9/]+|rsrp=-?\d+dBm|sinr=-?\d+(?:\.\d+)?dB)"""
+        """(HANDOVER_PING_PONG|PING_PONG|INTRA_TAC|INTER_TAC|sub=\d+|\bLTE\b|\bNR\b|->|tac=\d+|ci=\d+|nci=\d+|pci=\d+|eNB=\d+|LCID=\d+|band=[A-Za-z0-9/]+|earfcn=\d+|arfcn=\d+|rsrp=-?\d+dBm|rsrq=-?\d+dB|sinr=-?\d+(?:\.\d+)?dB|networkInfo|networkType|inetCondition|extraInfo|\b\d{3}-\d{2,3}\b)"""
     )
     return buildAnnotatedString {
         var cursor = 0
         for (match in tokenRegex.findAll(detail)) {
             if (match.range.first > cursor) {
-                append(detail.substring(cursor, match.range.first))
+                withStyle(SpanStyle(color = Color(0xFFCFD8DC))) {
+                    append(detail.substring(cursor, match.range.first))
+                }
             }
             val token = match.value
             val color = when {
                 token == "HANDOVER_PING_PONG" || token == "PING_PONG" -> Color(0xFFFF5252)
                 token == "INTRA_TAC" -> Color(0xFF00E676)
                 token == "INTER_TAC" -> Color(0xFFFFCA28)
+                token == "->" -> Color(0xFFFFB300)
+                token == "LTE" || token == "NR" || token.startsWith("sub=") -> Color(0xFF40C4FF)
                 token.startsWith("eNB=") || token.startsWith("LCID=") -> Color(0xFFEA80FC)
-                token.startsWith("band=") -> Color(0xFF00E5FF)
-                token.startsWith("rsrp=") -> {
-                    val v = token.removePrefix("rsrp=").removeSuffix("dBm").toIntOrNull()
-                    when {
-                        v == null -> Color(0xFFB0BEC5)
-                        v <= -101 -> Color(0xFFFF5252)
-                        v <= -86 -> Color(0xFFFFCA28)
-                        else -> Color(0xFF00E676)
-                    }
-                }
-                token.startsWith("sinr=") -> {
-                    val v = token.removePrefix("sinr=").removeSuffix("dB").toDoubleOrNull()
-                    when {
-                        v == null -> Color(0xFFB0BEC5)
-                        v < 0.0 -> Color(0xFFFF5252)
-                        v < 10.0 -> Color(0xFFFFCA28)
-                        else -> Color(0xFF00E676)
-                    }
-                }
+                token.startsWith("tac=") || token.startsWith("pci=") -> Color(0xFFFFCA28)
+                token.startsWith("ci=") || token.startsWith("nci=") -> Color(0xFF64B5F6)
+                token.startsWith("band=") || token.startsWith("earfcn=") || token.startsWith("arfcn=") -> Color(0xFF00E5FF)
+                token.startsWith("rsrp=") -> rsrpColor(token.removePrefix("rsrp=").removeSuffix("dBm").toIntOrNull())
+                token.startsWith("rsrq=") -> rsrqColor(token.removePrefix("rsrq=").removeSuffix("dB").toIntOrNull())
+                token.startsWith("sinr=") -> sinrColor(token.removePrefix("sinr=").removeSuffix("dB").toDoubleOrNull())
+                token in setOf("networkInfo", "networkType", "inetCondition", "extraInfo") -> Color(0xFFFFCA28)
+                Regex("""^\d{3}-\d{2,3}$""").matches(token) -> Color(0xFF64B5F6)
                 else -> Color(0xFF64B5F6)
             }
             withStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold)) {
@@ -731,10 +778,45 @@ private fun buildColorCodedCellDetail(detail: String): AnnotatedString {
             cursor = match.range.last + 1
         }
         if (cursor < detail.length) {
-            append(detail.substring(cursor))
+            withStyle(SpanStyle(color = Color(0xFFCFD8DC))) {
+                append(detail.substring(cursor))
+            }
         }
     }
 }
+
+private fun buildColorCodedMeta(meta: Map<String, String>): AnnotatedString = buildAnnotatedString {
+    meta.entries.forEachIndexed { idx, (k, v) ->
+        if (idx > 0) append("  ")
+        withStyle(SpanStyle(color = Color(0xFF90A4AE), fontWeight = FontWeight.Normal)) {
+            append("$k=")
+        }
+        val valColor = when {
+            k == "pingPong" && v == "true" -> Color(0xFFFF5252)
+            k == "pingPong" -> Color(0xFF00E676)
+            k == "tacScope" && v == "INTER_TAC" -> Color(0xFFFFCA28)
+            k == "tacScope" && v == "INTRA_TAC" -> Color(0xFF00E676)
+            k == "rsrp" -> rsrpColor(v.toIntOrNull())
+            k == "band" || k == "earfcn" -> Color(0xFF00E5FF)
+            k == "fromCi" || k == "toCi" -> Color(0xFFEA80FC)
+            k == "gpsLat" || k == "gpsLon" || k == "gpsAccM" || k == "gpsAgeS" -> Color(0xFF00E676)
+            else -> Color(0xFF64B5F6)
+        }
+        withStyle(SpanStyle(color = valColor, fontWeight = FontWeight.SemiBold)) {
+            append(v)
+        }
+    }
+}
+
+private fun buildColorCodedLabeledValue(label: String, value: String, valueColor: Color): AnnotatedString =
+    buildAnnotatedString {
+        withStyle(SpanStyle(color = Color(0xFF90A4AE), fontWeight = FontWeight.Medium)) {
+            append("$label: ")
+        }
+        withStyle(SpanStyle(color = valueColor, fontWeight = FontWeight.SemiBold)) {
+            append(value)
+        }
+    }
 
 private fun formatCellTsv(log: BroadcastEventLog): String {
     val metaPart = if (log.meta.isEmpty()) "" else " | meta=" + log.meta.entries.joinToString(",") { "${it.key}=${it.value}" }
@@ -905,9 +987,14 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             Column {
                 Text("Delivery Report Lab", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "ALL: ${captured.size + smsDelivers.size + mmsEvents.size + broadcastLogs.size} • SR: ${captured.size} • SMS: ${smsDelivers.size} • MMS: ${mmsEvents.size} • CB: ${broadcastLogs.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color(0xFFB0BEC5))) { append("ALL: ${captured.size + smsDelivers.size + mmsEvents.size + broadcastLogs.size} • ") }
+                        withStyle(SpanStyle(color = Color(0xFF00E676))) { append("SR: ${captured.size} • ") }
+                        withStyle(SpanStyle(color = Color(0xFF00E5FF))) { append("SMS: ${smsDelivers.size} • ") }
+                        withStyle(SpanStyle(color = Color(0xFFEA80FC))) { append("MMS: ${mmsEvents.size} • ") }
+                        withStyle(SpanStyle(color = Color(0xFF64B5F6))) { append("CB: ${broadcastLogs.size}") }
+                    },
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1045,10 +1132,21 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             color = badgeColor
                                         )
                                         Text(
-                                            "SR • To: ${entry.destination} • ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg",
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = Color(0xFF00E676), fontWeight = FontWeight.SemiBold)) { append("SR") }
+                                                withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • To: ") }
+                                                withStyle(SpanStyle(color = Color(0xFFFFCA28), fontWeight = FontWeight.SemiBold)) { append(entry.destination) }
+                                                withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • ") }
+                                                withStyle(SpanStyle(color = Color(0xFF00E5FF))) { append("${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg") }
+                                            },
                                             style = MaterialTheme.typography.labelSmall
                                         )
-                                        if (entry.messageBody.isNotBlank()) Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
+                                        if (entry.messageBody.isNotBlank()) {
+                                            Text(
+                                                buildColorCodedLabeledValue("Sent", entry.messageBody, Color(0xFFEA80FC)),
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
                                     }
                                 }
                                 CardTimestamp(entry.timestampMs)
@@ -1130,6 +1228,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                                 onClick = { triggerCopy("$cardKey:hex", "RAW PDU", decoded.rawHex) }
                                             )
                                         }
+                                        Text(
+                                            buildColorCodedLabeledValue("Timestamp", entry.timestampMs.toString(), Color(0xFF90A4AE)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace
+                                        )
                                     }
                                 }
                             }
@@ -1194,11 +1297,24 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                     Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
                                     Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
-                                        Text("From: ${entry.originator} • SIM ${entry.subscriptionId}", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFFCA28))
                                         Text(
-                                            "SMS-DELIVER • ${entry.rawPduHex.length / 2} B • ${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = Color(0xFF90A4AE))) { append("From: ") }
+                                                withStyle(SpanStyle(color = Color(0xFFFFCA28), fontWeight = FontWeight.SemiBold)) { append(entry.originator) }
+                                                withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • ") }
+                                                withStyle(SpanStyle(color = Color(0xFF40C4FF), fontWeight = FontWeight.SemiBold)) { append("SIM ${entry.subscriptionId}") }
+                                            },
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = Color(0xFF00E5FF), fontWeight = FontWeight.SemiBold)) { append("SMS-DELIVER") }
+                                                withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • ") }
+                                                withStyle(SpanStyle(color = Color(0xFF00E676))) { append("${entry.rawPduHex.length / 2} B") }
+                                                withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • ") }
+                                                withStyle(SpanStyle(color = Color(0xFFEA80FC))) { append("${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg") }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall
                                         )
                                     }
                                 }
@@ -1239,6 +1355,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             onClick = { triggerCopy("$cardKey:hex", "SMS-DELIVER PDU", entry.rawPduHex) }
                                         )
                                     }
+                                    Text(
+                                        buildColorCodedLabeledValue("Timestamp", entry.timestampMs.toString(), Color(0xFF90A4AE)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                         }
@@ -1311,12 +1432,34 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                     Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
-                                    Text(
-                                        "${ev.messageType} • ${ev.sizeBytes} bytes",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = Color(0xFFEA80FC),
-                                        modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }
-                                    )
+                                    Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
+                                        Text(
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = Color(0xFFEA80FC), fontWeight = FontWeight.SemiBold)) { append(ev.messageType) }
+                                                withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • ") }
+                                                withStyle(SpanStyle(color = Color(0xFF00E676), fontWeight = FontWeight.SemiBold)) { append("${ev.sizeBytes} bytes") }
+                                            },
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        if (ev.transactionId.isNotBlank() || ev.from.isNotBlank()) {
+                                            Text(
+                                                buildAnnotatedString {
+                                                    if (ev.from.isNotBlank()) {
+                                                        withStyle(SpanStyle(color = Color(0xFF90A4AE))) { append("From: ") }
+                                                        withStyle(SpanStyle(color = Color(0xFFFFCA28))) { append(ev.from) }
+                                                    }
+                                                    if (ev.from.isNotBlank() && ev.transactionId.isNotBlank()) {
+                                                        withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • ") }
+                                                    }
+                                                    if (ev.transactionId.isNotBlank()) {
+                                                        withStyle(SpanStyle(color = Color(0xFF90A4AE))) { append("TxID: ") }
+                                                        withStyle(SpanStyle(color = Color(0xFF64B5F6))) { append(ev.transactionId) }
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
                                 }
                                 CardTimestamp(ev.timestampMs)
                                 StatusPill("WAP-PUSH", Color(0xFF64B5F6))
@@ -1363,9 +1506,15 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             ev.rawHex,
                                             fontFamily = FontFamily.Monospace,
                                             style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF00E5FF),
                                             modifier = Modifier.clickable { triggerCopy("$cardKey:hex", "MMS HEX", ev.rawHex) }
                                         )
                                     }
+                                    Text(
+                                        buildColorCodedLabeledValue("Timestamp", ev.timestampMs.toString(), Color(0xFF90A4AE)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                         }
@@ -1374,7 +1523,8 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
 
                 is UnifiedLabItem.Cell -> {
                     val log = item.log
-                    val accent = Color(0xFF64B5F6)
+                    val accent = broadcastAccentColor(log.channel, log.action)
+                    val pillText = if (log.channel == BroadcastChannel.SYSTEM_TELEMETRY) "SYS-TEL" else "CELL-CB"
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1391,9 +1541,18 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     Checkbox(checked = selected[cardKey] == true, onCheckedChange = { selected[cardKey] = it })
                                     Column(modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }) {
                                         Text(
-                                            "${log.channel.name} • ${log.action}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = accent
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold)) { append(log.channel.name) }
+                                                withStyle(SpanStyle(color = Color(0xFF78909C))) { append(" • ") }
+                                                val actionColor = when {
+                                                    log.action.contains("PING_PONG") -> Color(0xFFFF5252)
+                                                    log.action == "SERVING_CELL" -> Color(0xFF00E676)
+                                                    log.channel == BroadcastChannel.SYSTEM_TELEMETRY -> Color(0xFFFFCA28)
+                                                    else -> Color(0xFF40C4FF)
+                                                }
+                                                withStyle(SpanStyle(color = actionColor, fontWeight = FontWeight.SemiBold)) { append(log.action) }
+                                            },
+                                            style = MaterialTheme.typography.titleSmall
                                         )
                                         Text(
                                             buildColorCodedCellDetail(log.detail.ifBlank { log.channel.label }),
@@ -1403,7 +1562,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     }
                                 }
                                 CardTimestamp(log.timestampMs)
-                                StatusPill("CELL-CB", accent)
+                                StatusPill(pillText, accent)
                                 CopyStatusIcon(
                                     copied = copiedKeys["$cardKey:copy"] == true,
                                     desc = "Copy cell broadcast",
@@ -1418,10 +1577,38 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                             }
                             AnimatedVisibility(visible = expanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Channel: ${log.channel.label}", style = MaterialTheme.typography.bodySmall)
-                                    Text("Action: ${log.action}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                                    Text("Detail: ${log.detail.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                                    Text("Summary: ${summarizeCellEvent(log)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF00E5FF))
+                                    Text(
+                                        buildColorCodedLabeledValue("Channel", log.channel.label, accent),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        buildColorCodedLabeledValue(
+                                            "Action",
+                                            log.action,
+                                            if (log.action.contains("PING_PONG")) Color(0xFFFF5252) else accent
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Text(
+                                        buildAnnotatedString {
+                                            withStyle(SpanStyle(color = Color(0xFF90A4AE), fontWeight = FontWeight.Medium)) {
+                                                append("Detail: ")
+                                            }
+                                            append(buildColorCodedCellDetail(log.detail.ifBlank { "—" }))
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Text(
+                                        buildAnnotatedString {
+                                            withStyle(SpanStyle(color = Color(0xFF90A4AE), fontWeight = FontWeight.Medium)) {
+                                                append("Summary: ")
+                                            }
+                                            append(buildColorCodedSummary(log))
+                                        },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
                                     val lat = log.meta["gpsLat"]
                                     val lon = log.meta["gpsLon"]
                                     if (lat != null && lon != null) {
@@ -1455,13 +1642,21 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     }
                                     if (log.meta.isNotEmpty()) {
                                         Text(
-                                            "Meta: " + log.meta.entries.joinToString(" ") { "${it.key}=${it.value}" },
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = Color(0xFF90A4AE), fontWeight = FontWeight.Medium)) {
+                                                    append("Meta: ")
+                                                }
+                                                append(buildColorCodedMeta(log.meta))
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            fontFamily = FontFamily.Monospace
                                         )
                                     }
-                                    Text("Timestamp: ${log.timestampMs}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                    Text(
+                                        buildColorCodedLabeledValue("Timestamp", log.timestampMs.toString(), Color(0xFF90A4AE)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                         }
