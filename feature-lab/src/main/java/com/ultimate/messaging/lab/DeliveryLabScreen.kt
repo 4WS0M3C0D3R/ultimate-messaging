@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -46,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -56,7 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -79,6 +85,9 @@ import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.SmsDeliverDecoder
 import com.ultimate.messaging.pdu.StatusReportDecoder
 import kotlinx.coroutines.delay
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
 private enum class ExportFormat { TSV, JSON }
 private enum class LabFilter { ALL, DECODED, PENDING }
@@ -818,6 +827,154 @@ private fun buildColorCodedLabeledValue(label: String, value: String, valueColor
         }
     }
 
+private fun constellationColor(label: String): Color = when (label) {
+    "GPS" -> Color(0xFF00E676)
+    "GAL" -> Color(0xFF00E5FF)
+    "GLO" -> Color(0xFFFFCA28)
+    "BDS" -> Color(0xFFEA80FC)
+    "NavIC" -> Color(0xFFFF9100)
+    "QZSS" -> Color(0xFF64B5F6)
+    "SBAS" -> Color(0xFFB0BEC5)
+    else -> Color(0xFF90A4AE)
+}
+
+@Composable
+private fun OfflineGnssRadarCard(
+    snapshot: GnssRadarSnapshot,
+    onToggleListen: () -> Unit,
+    onResetAlerts: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.Radar, contentDescription = null, tint = Color(0xFF00E5FF))
+                    Column {
+                        Text("Offline GNSS Sky Radar", style = MaterialTheme.typography.titleMedium, color = Color(0xFF00E5FF))
+                        Text(
+                            "SVs: ${snapshot.satellites.size} • Fix: ${snapshot.usedInFixCount} • ≥32 dB-Hz: ${snapshot.strongLockCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onResetAlerts) { Text("Reset Alerts") }
+                    Button(onClick = onToggleListen) { Text(if (snapshot.active) "Stop" else "Listen") }
+                }
+            }
+
+            if (snapshot.permissionMissing) {
+                Text(
+                    "ACCESS_FINE_LOCATION is required for offline GNSS sky-radar callbacks.",
+                    color = Color(0xFFFF5252),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            if (snapshot.constellationCounts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    snapshot.constellationCounts.forEach { (label, cnt) ->
+                        StatusPill("$label:$cnt", constellationColor(label))
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(250.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF081018))
+                    .border(1.dp, Color(0xFF1E3A52), RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val radius = min(size.width, size.height) / 2f - 12f
+                    val ringColor = Color(0xFF234763)
+
+                    listOf(0.33f, 0.66f, 1.0f).forEach { frac ->
+                        drawCircle(
+                            color = ringColor,
+                            radius = radius * frac,
+                            center = center,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                    drawLine(ringColor, Offset(center.x - radius, center.y), Offset(center.x + radius, center.y), 1.dp.toPx())
+                    drawLine(ringColor, Offset(center.x, center.y - radius), Offset(center.x, center.y + radius), 1.dp.toPx())
+
+                    snapshot.satellites.forEach { sv ->
+                        val elClamped = sv.elevationDeg.coerceIn(0f, 90f)
+                        val r = ((90f - elClamped) / 90f) * radius
+                        val rad = Math.toRadians((sv.azimuthDeg - 90f).toDouble())
+                        val pos = Offset(
+                            x = center.x + (r * cos(rad)).toFloat(),
+                            y = center.y + (r * sin(rad)).toFloat()
+                        )
+                        val dotColor = when {
+                            sv.usedInFix -> Color(0xFF00E676)
+                            sv.cn0DbHz >= 32f -> constellationColor(sv.constellationLabel)
+                            else -> Color(0xFFFFCA28)
+                        }
+                        drawCircle(color = dotColor.copy(alpha = 0.25f), radius = 11.dp.toPx(), center = pos)
+                        drawCircle(color = dotColor, radius = 5.5.dp.toPx(), center = pos)
+                    }
+                }
+                Text("N", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.TopCenter))
+                Text("S", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.BottomCenter))
+                Text("W", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterStart))
+                Text("E", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterEnd))
+            }
+
+            snapshot.lastAlertSummary?.let { alert ->
+                Text(
+                    "Last Lock Alert: $alert",
+                    color = Color(0xFF00E676),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            snapshot.satellites.take(8).forEach { sv ->
+                val color = constellationColor(sv.constellationLabel)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${sv.constellationLabel} #${sv.svid}  az=${sv.azimuthDeg.toInt()}° el=${sv.elevationDeg.toInt()}°",
+                        color = color,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Text(
+                        "${"%.1f".format(sv.cn0DbHz)} dB-Hz" + (sv.carrierFreqMhz?.let { " • ${"%.1f".format(it)}MHz" } ?: "") + (if (sv.usedInFix) " • FIX" else ""),
+                        color = if (sv.usedInFix) Color(0xFF00E676) else Color(0xFFCFD8DC),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun formatCellTsv(log: BroadcastEventLog): String {
     val metaPart = if (log.meta.isEmpty()) "" else " | meta=" + log.meta.entries.joinToString(",") { "${it.key}=${it.value}" }
     return "CELL-CB | ts=${log.timestampMs} | ${log.channel.name} | ${log.action} | ${log.detail.ifBlank { log.channel.label }}$metaPart"
@@ -851,6 +1008,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val smsDelivers by IncomingCaptureStore.smsDelivers.collectAsState()
     val mmsEvents by IncomingCaptureStore.mmsEvents.collectAsState()
     val broadcastLogs by BroadcastLogStore.events.collectAsState()
+    val radarSnapshot by GnssRadarTracker.snapshot.collectAsState()
 
     val selected = remember { mutableStateMapOf<String, Boolean>() }
     val expandedCards = remember { mutableStateMapOf<String, Boolean>() }
@@ -860,6 +1018,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     var protocol by remember { mutableStateOf(LabFeedProtocol.ALL) }
     var filter by remember { mutableStateOf(LabFilter.ALL) }
     var muteTowerHandovers by remember { mutableStateOf(false) }
+    var showRadarCard by remember { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf(ExportFormat.TSV) }
     var showHexInjector by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf("") }
@@ -867,6 +1026,12 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
 
     LaunchedEffect(context) {
         BroadcastLogStore.init(context)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            GnssRadarTracker.stop()
+        }
     }
 
     LaunchedEffect(protocol, filter) {
@@ -1046,6 +1211,26 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     label = { Text(item.label) }
                 )
             }
+            FilterChip(
+                selected = showRadarCard,
+                onClick = {
+                    showRadarCard = !showRadarCard
+                    if (showRadarCard && !radarSnapshot.active) {
+                        GnssRadarTracker.start(context)
+                    }
+                },
+                label = { Text("GNSS Radar") }
+            )
+        }
+
+        AnimatedVisibility(visible = showRadarCard) {
+            OfflineGnssRadarCard(
+                snapshot = radarSnapshot,
+                onToggleListen = {
+                    if (radarSnapshot.active) GnssRadarTracker.stop() else GnssRadarTracker.start(context)
+                },
+                onResetAlerts = { GnssRadarTracker.resetAlertHistory() }
+            )
         }
 
         Row(
