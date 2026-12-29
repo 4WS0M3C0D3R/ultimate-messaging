@@ -92,7 +92,8 @@ object BroadcastLogStore {
         rsrpDbm: Int? = null,
         rsrqDb: Int? = null,
         sinrDb: Double? = null,
-        dataActive: Boolean? = null
+        dataActive: Boolean? = null,
+        extraMeta: Map<String, String> = emptyMap()
     ) {
         val now = System.currentTimeMillis()
         val tacScope = if (fromTac == toTac) "INTRA_TAC" else "INTER_TAC"
@@ -125,11 +126,12 @@ object BroadcastLogStore {
             sinrDb?.let { add("sinr=${it}dB") }
         }
 
-        val base = "sub=$subId $rat:$plmn:tac=$fromTac:ci=$fromCi(eNB=$fromEnb/LCID=$fromLcid):pci=$fromPci" +
+        val base = "sub=$subId$rat:$plmn:tac=$fromTac:ci=$fromCi(eNB=$fromEnb/LCID=$fromLcid):pci=$fromPci" +
             " -> $rat:$plmn:tac=$toTac:ci=$toCi(eNB=$toEnb/LCID=$toLcid):pci=$toPci [$flags]"
-        val detail = if (rfParts.isEmpty()) base else "$base | ${rfParts.joinToString(" ")}"
+        val detail = if (rfParts.isEmpty()) base else "$base \vert{}${rfParts.joinToString(" ")}"
 
         val meta = buildMap {
+            putAll(extraMeta)
             put("sub", subId.toString())
             put("fromCi", fromCi.toString())
             put("toCi", toCi.toString())
@@ -167,7 +169,7 @@ object BroadcastLogStore {
                     val chName = obj.optString("ch", "")
                     val channel = BroadcastChannel.entries.firstOrNull { it.name == chName }
                         ?: return@mapNotNull null
-                                        val metaObj = obj.optJSONObject("meta")
+                    val metaObj = obj.optJSONObject("meta")
                     val metaMap = buildMap {
                         if (metaObj != null) {
                             val keys = metaObj.keys()

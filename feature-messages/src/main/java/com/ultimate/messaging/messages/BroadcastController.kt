@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.os.Build
 import android.telephony.CellIdentityLte
@@ -20,10 +22,10 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import com.ultimate.messaging.pdu.BroadcastChannel
-import com.ultimate.messaging.pdu.BroadcastEventLog
 import com.ultimate.messaging.pdu.BroadcastLogStore
 
 object BroadcastController {
@@ -45,9 +47,42 @@ object BroadcastController {
 
     private val cellExecutor = Executors.newSingleThreadExecutor()
     private val lastServingSnapshot = ConcurrentHashMap<Int, ServingCellSnapshot>()
-    
+
     @Volatile
     private var cellCallbacksApi31: List<Pair<TelephonyManager, TelephonyCallback>> = emptyList()
+
+    private fun readApproximateDeviceLocation(appContext: Context): Location? {
+        val hasFine = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+
+        val lm = appContext.getSystemService(LocationManager::class.java) ?: return null
+        val providers = listOf(
+            LocationManager.FUSED_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.GPS_PROVIDER
+        )
+        return providers.firstNotNullOfOrNull { provider ->
+            runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
+        }
+    }
+
+    private fun locationMeta(appContext: Context): Map<String, String> {
+        val loc = readApproximateDeviceLocation(appContext) ?: return emptyMap()
+        val ageSec = ((System.currentTimeMillis() - loc.time).coerceAtLeast(0L)) / 1000L
+        return mapOf(
+            "gpsLat" to "%.5f".format(Locale.US, loc.latitude),
+            "gpsLon" to "%.5f".format(Locale.US, loc.longitude),
+            "gpsAccM" to "%.0f".format(Locale.US, loc.accuracy),
+            "gpsAgeS" to ageSec.toString()
+        )
+    }
 
     fun syncRuntimeReceivers(context: Context) {
         val appContext = context.applicationContext
@@ -158,7 +193,8 @@ object BroadcastController {
                                 band = snap.band,
                                 rsrpDbm = snap.rsrpDbm,
                                 rsrqDb = snap.rsrqDb,
-                                sinrDb = snap.sinrDb
+                                sinrDb = snap.sinrDb,
+                                extraMeta = locationMeta(appContext)
                             )
                         } else {
                             val rf = formatRfSuffix(snap)
@@ -172,7 +208,7 @@ object BroadcastController {
                                     "toRat" to snap.rat,
                                     "band" to (snap.band ?: ""),
                                     "rsrp" to (snap.rsrpDbm?.toString() ?: "")
-                                )
+                                ) + locationMeta(appContext)
                             )
                         }
                     } else if (prev == null) {
@@ -180,7 +216,8 @@ object BroadcastController {
                         BroadcastLogStore.record(
                             channel = BroadcastChannel.CELL_TOWER_CHANGES,
                             action = "SERVING_CELL",
-                            detail = "sub=$subId ${snap.signature}$rf"
+                            detail = "sub=$subId ${snap.signature}$rf",
+                            meta = locationMeta(appContext)
                         )
                     }
                 }

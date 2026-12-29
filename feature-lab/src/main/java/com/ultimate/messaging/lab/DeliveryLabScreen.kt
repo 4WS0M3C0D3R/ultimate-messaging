@@ -3,6 +3,8 @@ package com.ultimate.messaging.lab
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -539,7 +541,7 @@ private fun formatSrTsv(entry: DeliveryReportRecord): String {
         }
     } else {
         val sentHex = textToPduHex(entry.messageBody)
-                val statusLine = if (entry.statusCode != null) {
+        val statusLine = if (entry.statusCode != null) {
             "Status: Callback received (${entry.statusBadge}, no raw PDU)"
         } else {
             "Status: Pending PDU callback"
@@ -630,6 +632,108 @@ private fun CardTimestamp(timestampMs: Long) {
         maxLines = 1,
         softWrap = false
     )
+}
+
+private fun plmnLabel(plmn: String): String = when (plmn) {
+    "404-10" -> "Vi India (404-10)"
+    "404-45", "405-854" -> "Airtel India ($plmn)"
+    "405-869", "405-874" -> "Jio India ($plmn)"
+    "404-80" -> "BSNL India (404-80)"
+    else -> plmn
+}
+
+private fun bandLabel(band: String): String = when (band) {
+    "B1" -> "B1 (2100 MHz)"
+    "B3" -> "B3 (1800 MHz)"
+    "B5" -> "B5 (850 MHz)"
+    "B8" -> "B8 (900 MHz)"
+    "B40" -> "B40 (2300 MHz TDD)"
+    "B41" -> "B41 (2500 MHz TDD)"
+    "n28" -> "n28 (700 MHz)"
+    "n78" -> "n78 (3500 MHz)"
+    else -> band
+}
+
+private fun summarizeCellEvent(log: BroadcastEventLog): String {
+    val d = log.detail
+    val plmn = Regex("""\b\d{3}-\d{2,3}\b""").find(d)?.value
+    val band = Regex("""band=([A-Za-z0-9/]+)""").find(d)?.groupValues?.getOrNull(1)
+    val enbMatch = Regex("""eNB=(\d+)/LCID=(\d+)""").findAll(d).toList()
+    val scope = when {
+        d.contains("INTER_TAC") || log.meta["tacScope"] == "INTER_TAC" -> "Inter-TAC"
+        d.contains("INTRA_TAC") || log.meta["tacScope"] == "INTRA_TAC" -> "Intra-TAC"
+        else -> null
+    }
+    val rsrp = Regex("""rsrp=(-?\d+)dBm""").find(d)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    val sinr = Regex("""sinr=(-?\d+(?:\.\d+)?)dB""").find(d)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+    val rfTone = when {
+        (rsrp != null && rsrp <= -105) || (sinr != null && sinr < 0.0) -> "Edge/Noisy RF"
+        (rsrp != null && rsrp <= -95) || (sinr != null && sinr < 10.0) -> "Fair RF"
+        rsrp != null -> "Good RF"
+        else -> null
+    }
+    val parts = buildList {
+        plmn?.let { add(plmnLabel(it)) }
+        band?.let { add(bandLabel(it)) }
+        if (enbMatch.size >= 2) {
+            val (e1, l1) = enbMatch[0].destructured
+            val (e2, l2) = enbMatch[1].destructured
+            add(if (e1 == e2) "Same eNB $e1 (LCID $l1→$l2)" else "eNB $e1→$e2")
+        }
+        scope?.let { add(it) }
+        if (log.action.contains("PING_PONG") || log.meta["pingPong"] == "true") add("Ping-Pong")
+        rfTone?.let { add(it) }
+    }
+    return if (parts.isEmpty()) log.channel.label else parts.joinToString(" • ")
+}
+
+private fun buildColorCodedCellDetail(detail: String): AnnotatedString {
+    if (detail.isBlank()) return AnnotatedString("—")
+    val tokenRegex = Regex(
+        """(HANDOVER_PING_PONG|PING_PONG|INTRA_TAC|INTER_TAC|eNB=\d+|LCID=\d+|band=[A-Za-z0-9/]+|rsrp=-?\d+dBm|sinr=-?\d+(?:\.\d+)?dB)"""
+    )
+    return buildAnnotatedString {
+        var cursor = 0
+        for (match in tokenRegex.findAll(detail)) {
+            if (match.range.first > cursor) {
+                append(detail.substring(cursor, match.range.first))
+            }
+            val token = match.value
+            val color = when {
+                token == "HANDOVER_PING_PONG" || token == "PING_PONG" -> Color(0xFFFF5252)
+                token == "INTRA_TAC" -> Color(0xFF00E676)
+                token == "INTER_TAC" -> Color(0xFFFFCA28)
+                token.startsWith("eNB=") || token.startsWith("LCID=") -> Color(0xFFEA80FC)
+                token.startsWith("band=") -> Color(0xFF00E5FF)
+                token.startsWith("rsrp=") -> {
+                    val v = token.removePrefix("rsrp=").removeSuffix("dBm").toIntOrNull()
+                    when {
+                        v == null -> Color(0xFFB0BEC5)
+                        v <= -101 -> Color(0xFFFF5252)
+                        v <= -86 -> Color(0xFFFFCA28)
+                        else -> Color(0xFF00E676)
+                    }
+                }
+                token.startsWith("sinr=") -> {
+                    val v = token.removePrefix("sinr=").removeSuffix("dB").toDoubleOrNull()
+                    when {
+                        v == null -> Color(0xFFB0BEC5)
+                        v < 0.0 -> Color(0xFFFF5252)
+                        v < 10.0 -> Color(0xFFFFCA28)
+                        else -> Color(0xFF00E676)
+                    }
+                }
+                else -> Color(0xFF64B5F6)
+            }
+            withStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold)) {
+                append(token)
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < detail.length) {
+            append(detail.substring(cursor))
+        }
+    }
 }
 
 private fun formatCellTsv(log: BroadcastEventLog): String {
@@ -1292,7 +1396,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                             color = accent
                                         )
                                         Text(
-                                            log.detail.ifBlank { log.channel.label },
+                                            buildColorCodedCellDetail(log.detail.ifBlank { log.channel.label }),
                                             style = MaterialTheme.typography.bodySmall,
                                             fontFamily = FontFamily.Monospace
                                         )
@@ -1312,11 +1416,43 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     )
                                 }
                             }
-                                                        AnimatedVisibility(visible = expanded) {
+                            AnimatedVisibility(visible = expanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Channel: ${log.channel.label}", style = MaterialTheme.typography.bodySmall)
                                     Text("Action: ${log.action}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                                     Text("Detail: ${log.detail.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    Text("Summary: ${summarizeCellEvent(log)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF00E5FF))
+                                    val lat = log.meta["gpsLat"]
+                                    val lon = log.meta["gpsLon"]
+                                    if (lat != null && lon != null) {
+                                        val acc = log.meta["gpsAccM"]?.let { "±${it}m" } ?: ""
+                                        val age = log.meta["gpsAgeS"]?.let { "${it}s ago" } ?: ""
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Device GPS (approx): $lat, $lon $acc $age".trim(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = Color(0xFF00E676),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = {
+                                                val uri = Uri.parse("geo:$lat,$lon?q=$lat,$lon(Device+at+Handover)")
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }.onFailure {
+                                                    Toast.makeText(context, "No map app found", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }) {
+                                                Text("Open Map")
+                                            }
+                                        }
+                                    }
                                     if (log.meta.isNotEmpty()) {
                                         Text(
                                             "Meta: " + log.meta.entries.joinToString(" ") { "${it.key}=${it.value}" },
