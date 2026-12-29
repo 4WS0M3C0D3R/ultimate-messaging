@@ -567,9 +567,12 @@ private fun formatSrJson(entry: DeliveryReportRecord): String {
 private fun formatSmsTsv(item: CapturedSmsDeliver): String {
     val t = analyzeTextTelemetry(item.body)
     val d = SmsDeliverDecoder.decodeHex(item.rawPduHex)
+    val udSlice = d.slices["TP-UDL/UD"]
+        ?: d.slices.entries.firstOrNull { it.key.startsWith("TP-UD") }?.value
+        ?: d.rawHex.takeLast(32)
     return buildString {
         appendLine("SMS-DELIVER | From: ${item.originator} | SIM:${item.subscriptionId} | PDU ${item.rawPduHex.length / 2}B | ${t.encodingHint} ${t.charCount}ch/${t.segmentEstimate}seg")
-        if (item.body.isNotBlank()) appendLine("BODY\tTEXT:${item.body.length}ch\t${item.body}")
+        if (item.body.isNotBlank()) appendLine("BODY\tTEXT:${item.body.length}ch|$udSlice\t${item.body}")
         d.sections.forEach { sec ->
             appendLine("${sec.label}\t${d.slices[sec.label].orEmpty()}\t${sec.value}")
         }
@@ -993,18 +996,26 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     val smsRows = remember(decodedSms, entry.body, telemetry) {
                         buildList {
                             if (entry.body.isNotBlank()) {
+                                val udSlice = decodedSms.slices["TP-UDL/UD"]
+                                    ?: decodedSms.slices.entries.firstOrNull { it.key.startsWith("TP-UD") }?.value
+                                    ?: decodedSms.rawHex.takeLast(32).ifBlank { "—" }
+                                val bodyFragment = if (udSlice.length > 24) {
+                                    "${udSlice.take(12)}…${udSlice.takeLast(12)}"
+                                } else {
+                                    udSlice
+                                }
                                 add(
                                     PduRowData(
                                         field = "BODY",
-                                        pduSlice = "TEXT:${entry.body.length}ch",
+                                        pduSlice = "TEXT:${entry.body.length}ch • $bodyFragment",
                                         decodedValue = entry.body,
                                         colorTag = PduSectionColor.MAGENTA,
                                         spec = PduFieldSpec(
                                             key = "BODY",
                                             title = "Decoded Message Body",
-                                            hexSlice = "${telemetry.encodingHint} (${telemetry.charCount} chars)",
+                                            hexSlice = "${telemetry.encodingHint} (${telemetry.charCount} chars) • $udSlice",
                                             sampleValue = entry.body.take(32),
-                                            description = "Captured SMS-DELIVER payload text.",
+                                            description = "Captured SMS-DELIVER payload text with packed TP-UD fragment.",
                                             specRef = "3GPP TS 23.040",
                                             color = PduSectionColor.MAGENTA
                                         )

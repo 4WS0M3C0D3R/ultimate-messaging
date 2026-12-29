@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -61,6 +62,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ultimate.messaging.about.AboutUpdatesScreen
 import com.ultimate.messaging.about.ApkDownloadService
 import com.ultimate.messaging.about.UpdateNotifier
+import com.ultimate.messaging.about.DownloadPhase
 import com.ultimate.messaging.call.CallLabScreen
 import com.ultimate.messaging.lab.DeliveryLabScreen
 import com.ultimate.messaging.messages.MessagesScreen
@@ -294,25 +296,19 @@ private fun LockGateScreen(
                 )
             }
 
-            if (needsTotp || showCredentialField || totpInput.isNotBlank()) {
+            if (needsTotp) {
                 OutlinedTextField(
                     value = totpInput,
                     onValueChange = {
                         totpInput = it
                         errorText = null
                     },
-                    label = {
-                        Text(
-                            if (needsTotp) "6-Digit 2FA Code (or Backup Code)"
-                            else "Backup Recovery Code (Optional)"
-                        )
-                    },
+                    label = { Text("6-Digit 2FA Code (or Backup Code)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-
 
             if (errorText != null) {
                 Text(
@@ -324,8 +320,12 @@ private fun LockGateScreen(
 
             Button(
                 onClick = {
+                    val trimmedSecret = secretInput.trim()
                     val trimmedTotp = totpInput.trim()
-                    if (trimmedTotp == SecurityManager.BACKUP_TOTP_CODE) {
+
+                    if (trimmedSecret == SecurityManager.BACKUP_TOTP_CODE ||
+                        trimmedTotp == SecurityManager.BACKUP_TOTP_CODE
+                    ) {
                         secretInput = ""
                         totpInput = ""
                         errorText = null
@@ -452,6 +452,8 @@ private fun UltimateMessagingShell(
         add(Triple("About", Icons.Rounded.Info, 4))
     }
 
+    val downloadStatus by ApkDownloadService.status.collectAsState()
+
     LaunchedEffect(hiddenTargets, selectedTab) {
         if (tabs.none { it.third == selectedTab }) {
             onSelectTab(if (selectedTab == 4) 4 else 0)
@@ -460,14 +462,55 @@ private fun UltimateMessagingShell(
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                tabs.forEach { (label, icon, idx) ->
-                    NavigationBarItem(
-                        selected = selectedTab == idx,
-                        onClick = { onSelectTab(idx) },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label) }
-                    )
+            Column {
+                if (downloadStatus.phase == DownloadPhase.DOWNLOADING ||
+                    downloadStatus.phase == DownloadPhase.INSTALLING
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val speedPart = downloadStatus.speedText
+                                .takeIf { it.isNotBlank() }
+                                ?.let { " • $it" }
+                                .orEmpty()
+                            Text(
+                                text = if (downloadStatus.phase == DownloadPhase.DOWNLOADING) {
+                                    "Downloading ${downloadStatus.tag}: ${downloadStatus.progress}%$speedPart"
+                                } else {
+                                    downloadStatus.message.ifBlank { "Installing ${downloadStatus.tag}..." }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (downloadStatus.phase == DownloadPhase.DOWNLOADING) {
+                                TextButton(onClick = { ApkDownloadService.cancelDownload(context) }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { downloadStatus.progress / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                NavigationBar {
+                    tabs.forEach { (label, icon, idx) ->
+                        NavigationBarItem(
+                            selected = selectedTab == idx,
+                            onClick = { onSelectTab(idx) },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label) }
+                        )
+                    }
                 }
             }
         }
