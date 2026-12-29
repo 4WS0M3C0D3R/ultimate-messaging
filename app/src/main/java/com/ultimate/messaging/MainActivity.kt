@@ -294,19 +294,25 @@ private fun LockGateScreen(
                 )
             }
 
-            if (needsTotp || totpInput.isNotBlank()) {
+            if (needsTotp || showCredentialField || totpInput.isNotBlank()) {
                 OutlinedTextField(
                     value = totpInput,
                     onValueChange = {
                         totpInput = it
                         errorText = null
                     },
-                    label = { Text("6-Digit 2FA Code (or Backup Code)") },
+                    label = {
+                        Text(
+                            if (needsTotp) "6-Digit 2FA Code (or Backup Code)"
+                            else "Backup Recovery Code (Optional)"
+                        )
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+
 
             if (errorText != null) {
                 Text(
