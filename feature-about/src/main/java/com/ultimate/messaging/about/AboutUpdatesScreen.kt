@@ -476,96 +476,88 @@ fun AboutUpdatesScreen(
 
         HorizontalDivider()
 
-        Text("Stealth / Visibility", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Choose modules to hide until you send/receive the unhide keyword. Messages and Updates stay visible.",
-            style = MaterialTheme.typography.bodySmall
-        )
-        
-        StealthTarget.entries.forEach { target ->
-            val isChecked = target.id in hiddenTargets
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        val nextChecked = !isChecked
-                        FeatureStealthPrefs.setTargetHidden(context, target, nextChecked)
-                        Toast.makeText(
-                            context,
-                            if (nextChecked) {
-                                "${target.label} hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}"
-                            } else {
-                                "${target.label} visible"
-                            },
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Checkbox(
-                    checked = isChecked,
-                    onCheckedChange = { checked ->
-                        FeatureStealthPrefs.setTargetHidden(context, target, checked)
-                        Toast.makeText(
-                            context,
-                            if (checked) {
-                                "${target.label} hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}"
-                            } else {
-                                "${target.label} visible"
-                            },
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(target.label)
-            }
-        }
-        
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = {
-                    val allIds = StealthTarget.entries.map { it.id }.toSet()
-                    FeatureStealthPrefs.setHiddenTargets(context, allIds)
-                    Toast.makeText(
-                        context,
-                        "Selected modules hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}",
-                        Toast.LENGTH_SHORT
-                    ).show()
+        if (hiddenTargets.isEmpty()) {
+            Text("Stealth / Visibility", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Choose modules to hide until you send/receive the unhide keyword. Messages and Updates stay visible.",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            StealthTarget.entries.forEach { target ->
+                val isChecked = target.id in hiddenTargets
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val nextChecked = !isChecked
+                            FeatureStealthPrefs.setTargetHidden(context, target, nextChecked)
+                            Toast.makeText(
+                                context,
+                                if (nextChecked) {
+                                    "${target.label} hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}"
+                                } else {
+                                    "${target.label} visible"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = isChecked,
+                        onCheckedChange = { checked ->
+                            FeatureStealthPrefs.setTargetHidden(context, target, checked)
+                            Toast.makeText(
+                                context,
+                                if (checked) {
+                                    "${target.label} hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}"
+                                } else {
+                                    "${target.label} visible"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(target.label)
                 }
-            ) {
-                Text("Hide All")
             }
-            if (hiddenTargets.isNotEmpty()) {
-                TextButton(
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
                     onClick = {
-                        FeatureStealthPrefs.unhideAll(context)
-                        Toast.makeText(context, "All modules visible", Toast.LENGTH_SHORT).show()
+                        val allIds = StealthTarget.entries.map { it.id }.toSet()
+                        FeatureStealthPrefs.setHiddenTargets(context, allIds)
+                        Toast.makeText(
+                            context,
+                            "Selected modules hidden. Keyword: ${FeatureStealthPrefs.getUnhideKeyword(context)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 ) {
-                    Text("Unhide All")
+                    Text("Hide All")
                 }
             }
-        }
-        OutlinedTextField(
-            value = unhideKeywordInput,
-            onValueChange = { unhideKeywordInput = it },
-            label = { Text("Unhide SMS Keyword") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = {
-                val saved = FeatureStealthPrefs.setUnhideKeyword(context, unhideKeywordInput)
-                unhideKeywordInput = saved
-                Toast.makeText(context, "Unhide keyword saved: $saved", Toast.LENGTH_SHORT).show()
-            }) {
-                Text("Save Keyword")
+            OutlinedTextField(
+                value = unhideKeywordInput,
+                onValueChange = { unhideKeywordInput = it },
+                label = { Text("Unhide SMS Keyword") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    val saved = FeatureStealthPrefs.setUnhideKeyword(context, unhideKeywordInput)
+                    unhideKeywordInput = saved
+                    Toast.makeText(context, "Unhide keyword saved: $saved", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("Save Keyword")
+                }
             }
-        }
 
-        HorizontalDivider()
+            HorizontalDivider()
+        }
 
         Text("Security (PIN / Biometric / 2FA / Backup)", style = MaterialTheme.typography.titleMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
