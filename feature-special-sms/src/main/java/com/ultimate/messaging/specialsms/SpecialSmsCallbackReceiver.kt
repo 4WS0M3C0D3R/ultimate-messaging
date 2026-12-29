@@ -6,6 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.PackageManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.ultimate.messaging.pdu.DeliveryReportStore
 
 class SpecialSmsCallbackReceiver : BroadcastReceiver() {
@@ -38,8 +45,58 @@ class SpecialSmsCallbackReceiver : BroadcastReceiver() {
                     resultCode = resultCode,
                     rawPduHex = pduHex
                 )
+                postDeliveryNotification(
+                    context = context,
+                    reqId = reqId,
+                    dest = dest,
+                    status = status,
+                    typeLabel = typeLabel
+                )
             }
         }
+    }
+
+    private fun postDeliveryNotification(
+        context: Context,
+        reqId: Long,
+        dest: String,
+        status: String,
+        typeLabel: String
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+    
+        val channelId = "special_sms_delivery"
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            nm.getNotificationChannel(channelId) == null
+        ) {
+            val channel = NotificationChannel(
+                channelId,
+                "Special SMS Delivery",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            nm.createNotificationChannel(channel)
+        }
+    
+        val notification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("$typeLabel: $status")
+            .setContentText("To $dest (req #$reqId)")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+    
+        NotificationManagerCompat.from(context).notify(
+            (reqId and 0x7FFFFFFF).toInt(),
+            notification
+        )
     }
 
     companion object {

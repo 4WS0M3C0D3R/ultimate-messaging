@@ -111,5 +111,13 @@
                 <action android:name="com.ultimate.messaging.MMS_SENT" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name="com.ultimate.messaging.specialsms.SpecialSmsCallbackReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.ultimate.messaging.action.SPECIAL_SMS_SENT" />
+                <action android:name="com.ultimate.messaging.action.SPECIAL_SMS_DELIVERED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

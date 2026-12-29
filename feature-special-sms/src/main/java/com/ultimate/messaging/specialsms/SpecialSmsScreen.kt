@@ -23,15 +23,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -61,12 +67,15 @@ private fun copyToClip(context: Context, label: String, text: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpecialSmsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val history by SpecialSmsDispatcher.history.collectAsState()
 
     var selectedType by remember { mutableStateOf(SpecialSmsType.FLASH_CLASS_0) }
+    var typeMenuExpanded by remember { mutableStateOf(false) }
+
     var destination by remember { mutableStateOf("") }
     var smscAddress by remember { mutableStateOf("") }
     var subIdText by remember { mutableStateOf("-1") }
@@ -97,9 +106,56 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
     var wspTidHex by remember { mutableStateOf("01") }
     var wspContentTypeHex by remember { mutableStateOf("B4") }
 
-    var showAdvanced by remember { mutableStateOf(true) }
-    var showMmsWspBuilder by remember { mutableStateOf(true) }
+    // UX modes: scoped by default, unrestricted toggle reveals everything
+    var noRestrictions by remember { mutableStateOf(false) }
+    var showRawHex by remember { mutableStateOf(false) }
     var lastStatus by remember { mutableStateOf("") }
+
+    fun applyTypeDefaults(t: SpecialSmsType) {
+        selectedType = t
+        pidHex = "%02X".format(t.defaultPid)
+        dcsHex = "%02X".format(t.defaultDcs)
+        destPortText = t.defaultPort?.toString().orEmpty()
+        useBinaryApi = (
+            t == SpecialSmsType.PORT_16BIT_DATA ||
+                t.category == SpecialTransportCategory.WAP_PUSH ||
+                t.category == SpecialTransportCategory.MMS_PROBES
+            )
+        if (t == SpecialSmsType.HUSHSMS_MMS_PING) {
+            mmsKind = MmsMessageKind.PING_SYNTHETIC
+            includeCustomCancelTag = true
+            if (mmsCancelId.isBlank()) mmsCancelId = "1234"
+        }
+    }
+
+    val isLoopback = selectedType == SpecialSmsType.LAB_LOOPBACK_MMS
+    val showAddressFields = noRestrictions || !isLoopback
+    val showTextBody = noRestrictions || (
+        selectedType.category == SpecialTransportCategory.SMS_CLASS_PID ||
+            selectedType == SpecialSmsType.CONCAT_8BIT ||
+            selectedType == SpecialSmsType.CONCAT_16BIT ||
+            selectedType == SpecialSmsType.WAP_PUSH_SI ||
+            selectedType == SpecialSmsType.CUSTOM_RAW
+        )
+    val showPortFields = noRestrictions || (
+        selectedType.category == SpecialTransportCategory.SMS_INDICATORS ||
+            selectedType.category == SpecialTransportCategory.WAP_PUSH ||
+            selectedType == SpecialSmsType.CUSTOM_RAW
+        )
+    val showMmsBuilder = noRestrictions || (
+        selectedType.category == SpecialTransportCategory.MMS_PROBES ||
+            isLoopback
+        )
+    val showWspBuilder = noRestrictions || (
+        selectedType.category == SpecialTransportCategory.WAP_PUSH ||
+            selectedType.category == SpecialTransportCategory.MMS_PROBES
+        )
+    val show3gppFlags = noRestrictions || (
+        selectedType.category == SpecialTransportCategory.SMS_CLASS_PID ||
+            selectedType.category == SpecialTransportCategory.SMS_INDICATORS ||
+            selectedType == SpecialSmsType.CUSTOM_RAW
+        )
+    val showRawHexField = noRestrictions || showRawHex || selectedType == SpecialSmsType.CUSTOM_RAW || isLoopback
 
     val currentRequest = SpecialSmsRequest(
         type = selectedType,
@@ -154,12 +210,13 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("Special SMS", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "3GPP TS 23.040, WSP/MMS builder & SmsManager diagnostics",
+                    if (noRestrictions) "Unrestricted mode: all fields unlocked"
+                    else "${selectedType.category.label} • scoped controls",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (noRestrictions) Color(0xFFFFCA28) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (history.isNotEmpty()) {
@@ -169,8 +226,53 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Quick probe presets
-        Text("Quick Presets", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        // Dropdown Type Selector
+        ExposedDropdownMenuBox(
+            expanded = typeMenuExpanded,
+            onExpandedChange = { typeMenuExpanded = it }
+        ) {
+            OutlinedTextField(
+                value = "${selectedType.label} (${selectedType.category.label})",
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Message / Probe Type") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeMenuExpanded) },
+                modifier = Modifier
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
+                    .fillMaxWidth()
+            )
+            ExposedDropdownMenu(
+                expanded = typeMenuExpanded,
+                onDismissRequest = { typeMenuExpanded = false }
+            ) {
+                SpecialSmsType.entries.forEach { t ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(t.label, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    t.category.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        onClick = {
+                            typeMenuExpanded = false
+                            applyTypeDefaults(t)
+                        }
+                    )
+                }
+            }
+        }
+
+        Text(
+            selectedType.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (selectedType.isSyntheticProbe) Color(0xFFFFCA28) else MaterialTheme.colorScheme.primary
+        )
+
+        // Quick Presets
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -178,38 +280,32 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedButton(onClick = {
-                selectedType = SpecialSmsType.MMS_NOTIFICATION_IND
+                applyTypeDefaults(SpecialSmsType.MMS_NOTIFICATION_IND)
                 mmsKind = MmsMessageKind.NOTIFICATION_IND
                 mmsTransactionId = "TX-${(1000..9999).random()}"
                 mmsVersionHex = "93"
                 mmsCancelId = ""
                 includeCustomCancelTag = false
                 wrapInWspPush = true
-                useBinaryApi = true
                 destPortText = "2948"
-                pidHex = "%02X".format(selectedType.defaultPid)
-                dcsHex = "%02X".format(selectedType.defaultDcs)
             }) {
                 Text("Standard MMSN")
             }
             OutlinedButton(onClick = {
                 val preset = currentRequest.asHushSmsPingPreset()
-                selectedType = preset.type
+                applyTypeDefaults(preset.type)
                 mmsKind = preset.mmsKind
                 mmsTransactionId = preset.mmsTransactionId
                 mmsVersionHex = "%02X".format(preset.mmsVersionByte)
                 mmsCancelId = preset.mmsCancelId
                 includeCustomCancelTag = preset.includeCustomCancelTag
                 mmsContentLocation = ""
-                useBinaryApi = true
                 destPortText = "2948"
-                pidHex = "%02X".format(selectedType.defaultPid)
-                dcsHex = "%02X".format(selectedType.defaultDcs)
             }) {
-                Text("HushSMS Ping Probe")
+                Text("HushSMS Ping")
             }
             OutlinedButton(onClick = {
-                selectedType = SpecialSmsType.LAB_LOOPBACK_MMS
+                applyTypeDefaults(SpecialSmsType.LAB_LOOPBACK_MMS)
                 useBinaryApi = false
                 destPortText = ""
             }) {
@@ -217,108 +313,92 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // SMS Type presets
-        Text("Message Type", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SpecialSmsType.entries.forEach { t ->
-                FilterChip(
-                    selected = selectedType == t,
-                    onClick = {
-                        selectedType = t
-                        pidHex = "%02X".format(t.defaultPid)
-                        dcsHex = "%02X".format(t.defaultDcs)
-                        destPortText = t.defaultPort?.toString().orEmpty()
-                        useBinaryApi = (
-                            t == SpecialSmsType.PORT_16BIT_DATA ||
-                                t.category == SpecialTransportCategory.WAP_PUSH ||
-                                t.category == SpecialTransportCategory.MMS_PROBES
-                            )
-                        if (t == SpecialSmsType.HUSHSMS_MMS_PING) {
-                            mmsKind = MmsMessageKind.PING_SYNTHETIC
-                            includeCustomCancelTag = true
-                            if (mmsCancelId.isBlank()) mmsCancelId = "1234"
-                        }
-                    },
-                    label = { Text(t.label) }
+        // Unrestricted / Override Controls
+        ToggleRow(
+            label = "No Restrictions (Show All Fields)",
+            checked = noRestrictions,
+            onCheckedChange = { noRestrictions = it }
+        )
+
+        // Addressing (hidden in pure lab loopback unless unrestricted)
+        if (showAddressFields) {
+            OutlinedTextField(
+                value = destination,
+                onValueChange = { destination = it },
+                label = { Text("Destination Number (TP-DA)") },
+                placeholder = { Text("+919876543210") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = smscAddress,
+                    onValueChange = { smscAddress = it },
+                    label = { Text("SMSC (optional)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.weight(1.4f)
+                )
+                OutlinedTextField(
+                    value = subIdText,
+                    onValueChange = { subIdText = it },
+                    label = { Text("SIM subId") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(0.6f)
                 )
             }
         }
-        Text(
-            selectedType.description,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (selectedType.isSyntheticProbe) Color(0xFFFFCA28) else MaterialTheme.colorScheme.primary
-        )
 
-        // Core addressing
-        OutlinedTextField(
-            value = destination,
-            onValueChange = { destination = it },
-            label = { Text("Destination Number (TP-DA)") },
-            placeholder = { Text("+919876543210") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Text Body (only for SMS/SI/Custom/Unrestricted)
+        if (showTextBody) {
             OutlinedTextField(
-                value = smscAddress,
-                onValueChange = { smscAddress = it },
-                label = { Text("SMSC (blank = default)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                modifier = Modifier.weight(1.4f)
-            )
-            OutlinedTextField(
-                value = subIdText,
-                onValueChange = { subIdText = it },
-                label = { Text("SIM subId") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(0.6f)
+                value = body,
+                onValueChange = { body = it },
+                label = { Text("Text Body (${body.length} chars)") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 
-        // Payload
-        OutlinedTextField(
-            value = body,
-            onValueChange = { body = it },
-            label = { Text("Text Message Body (${body.length} chars)") },
-            minLines = 2,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = rawHexPayload,
-            onValueChange = { rawHexPayload = it },
-            label = { Text("Raw Hex Payload (optional override)") },
-            placeholder = { Text("8C829831323334008D93") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        // MMS & WSP Builder Section
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showMmsWspBuilder = !showMmsWspBuilder }
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "MMS Header & WSP Push Builder ${if (showMmsWspBuilder) "▲" else "▼"}",
-                style = MaterialTheme.typography.labelLarge,
-                color = Color(0xFFFFCA28)
+        // Port & UDH (for Indicators, WAP Push, Custom, Unrestricted)
+        if (showPortFields) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = destPortText,
+                    onValueChange = { destPortText = it },
+                    label = { Text("Dst Port") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = srcPortText,
+                    onValueChange = { srcPortText = it },
+                    label = { Text("Src Port") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = udhHex,
+                onValueChange = { udhHex = it },
+                label = { Text("UDH Hex (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 
-        AnimatedVisibility(visible = showMmsWspBuilder) {
+        // MMS Builder (for MMS probes, loopback, unrestricted)
+        AnimatedVisibility(visible = showMmsBuilder) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("MMS Message Type (0x8C)", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    "MMS Header Fields",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color(0xFFFFCA28)
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -333,7 +413,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                         )
                     }
                 }
-
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = mmsTransactionId,
@@ -350,12 +429,11 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                         modifier = Modifier.weight(0.8f)
                     )
                 }
-
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = mmsCancelId,
                         onValueChange = { mmsCancelId = it },
-                        label = { Text("Custom Cancel-Id (0xBE)") },
+                        label = { Text("Cancel-Id (0xBE)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -367,15 +445,27 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                         modifier = Modifier.weight(1f)
                     )
                 }
+                if (isLoopback || noRestrictions) {
+                    OutlinedTextField(
+                        value = mmsFrom,
+                        onValueChange = { mmsFrom = it },
+                        label = { Text("From (loopback metadata)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                ToggleRow("Include 0xBE Tag", includeCustomCancelTag) { includeCustomCancelTag = it }
+            }
+        }
 
-                OutlinedTextField(
-                    value = mmsFrom,
-                    onValueChange = { mmsFrom = it },
-                    label = { Text("From (lab loopback metadata)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+        // WSP Builder (for WAP Push, MMS probes, unrestricted)
+        AnimatedVisibility(visible = showWspBuilder) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "WSP Push Wrapper",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color(0xFF00E5FF)
                 )
-
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = wspTidHex,
@@ -392,92 +482,38 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                         modifier = Modifier.weight(1f)
                     )
                 }
-
-                ToggleRow("Include Non-Standard 0xBE Tag", includeCustomCancelTag) {
-                    includeCustomCancelTag = it
-                }
-                ToggleRow("Wrap in WSP Push Header (0x06)", wrapInWspPush) {
-                    wrapInWspPush = it
-                }
+                ToggleRow("Wrap in WSP Push (0x06)", wrapInWspPush) { wrapInWspPush = it }
             }
         }
 
-        // Collapsible Advanced 3GPP Controls
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showAdvanced = !showAdvanced }
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "3GPP Header Fields (PID / DCS / UDH / Ports / Flags) ${if (showAdvanced) "▲" else "▼"}",
-                style = MaterialTheme.typography.labelLarge,
-                color = Color(0xFF00E5FF)
-            )
-        }
-
-        AnimatedVisibility(visible = showAdvanced) {
+        // 3GPP Header Fields & Delivery Toggles
+        AnimatedVisibility(visible = show3gppFlags) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Outlined.Tune, contentDescription = null, tint = Color(0xFF00E5FF))
+                    Text("3GPP Header & Transport", style = MaterialTheme.typography.labelLarge, color = Color(0xFF00E5FF))
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = pidHex,
                         onValueChange = { pidHex = it.take(2) },
-                        label = { Text("TP-PID (hex)") },
+                        label = { Text("TP-PID") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = dcsHex,
                         onValueChange = { dcsHex = it.take(2) },
-                        label = { Text("TP-DCS (hex)") },
+                        label = { Text("TP-DCS") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = destPortText,
-                        onValueChange = { destPortText = it },
-                        label = { Text("Dst Port") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = srcPortText,
-                        onValueChange = { srcPortText = it },
-                        label = { Text("Src Port") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
                 }
-
-                OutlinedTextField(
-                    value = udhHex,
-                    onValueChange = { udhHex = it },
-                    label = { Text("UDH Hex (optional, e.g. 050003CC0201)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Text("Encoding", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SmsEncoding.entries.forEach { enc ->
-                        FilterChip(
-                            selected = encoding == enc,
-                            onClick = { encoding = enc },
-                            label = { Text(enc.label) }
-                        )
-                    }
-                }
-
-                Text("Validity Period (TP-VP)", style = MaterialTheme.typography.labelMedium)
+                Text("Validity Period", style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -492,16 +528,36 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                         )
                     }
                 }
-
-                ToggleRow("Request Status Report (TP-SRR)", requestStatusReport) { requestStatusReport = it }
-                ToggleRow("Reject Duplicates (TP-RD)", rejectDuplicates) { rejectDuplicates = it }
-                ToggleRow("Reply Path (TP-RP)", replyPath) { replyPath = it }
-                ToggleRow("Use Binary Data API (sendDataMessage)", useBinaryApi) { useBinaryApi = it }
-                ToggleRow("Multipart (sendMultipartTextMessage)", isMultipart) { isMultipart = it }
+                ToggleRow("Request Status Report (SRR)", requestStatusReport) { requestStatusReport = it }
+                ToggleRow("Reject Duplicates (RD)", rejectDuplicates) { rejectDuplicates = it }
+                ToggleRow("Reply Path (RP)", replyPath) { replyPath = it }
+                ToggleRow("Binary Data API (sendDataMessage)", useBinaryApi) { useBinaryApi = it }
+                if (selectedType.category == SpecialTransportCategory.SMS_CLASS_PID || noRestrictions) {
+                    ToggleRow("Multipart SMS", isMultipart) { isMultipart = it }
+                }
             }
         }
 
-        // Diagnostics Banner
+        // Optional Raw Hex Override
+        if (!showRawHexField) {
+            OutlinedButton(
+                onClick = { showRawHex = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Override with Raw Hex Payload")
+            }
+        } else {
+            OutlinedTextField(
+                value = rawHexPayload,
+                onValueChange = { rawHexPayload = it },
+                label = { Text("Raw Hex Payload Override") },
+                placeholder = { Text("8C829831323334008D93") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Diagnostics (informational only; never blocks dispatch)
         if (diagnostics.isNotEmpty()) {
             Card(
                 modifier = Modifier
@@ -511,13 +567,9 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(
-                            Icons.Outlined.WarningAmber,
-                            contentDescription = null,
-                            tint = Color(0xFFFFCA28)
-                        )
+                        Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = Color(0xFFFFCA28))
                         Text(
-                            "Diagnostics (${diagnostics.size})",
+                            "Notes (${diagnostics.size}) — non-blocking",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color(0xFFFFCA28),
                             fontWeight = FontWeight.SemiBold
@@ -530,7 +582,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // PDU Preview Card
+        // Preview
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -543,16 +595,12 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("PDU Header & Payload Preview", style = MaterialTheme.typography.labelMedium, color = Color(0xFF00E5FF))
+                    Text("PDU & Payload Preview", style = MaterialTheme.typography.labelMedium, color = Color(0xFF00E5FF))
                     IconButton(onClick = { copyToClip(context, "Payload Hex", payloadHex) }) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Payload Hex")
                     }
                 }
-                Text(
-                    pduPreview,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall
-                )
+                Text(pduPreview, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
                 if (payloadHex.isNotBlank()) {
                     Text(
                         "HEX (${payloadHex.length / 2}B): $payloadHex",
@@ -564,7 +612,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Send Actions
+        // Dispatch
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 modifier = Modifier.weight(1f),
@@ -595,7 +643,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        // Recent History
+        // History
         if (history.isNotEmpty()) {
             HorizontalDivider()
             Text("Dispatch History (${history.size})", style = MaterialTheme.typography.titleSmall)
@@ -626,9 +674,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                             )
                         }
                         Text(entry.summary, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFCA28))
-                        entry.warnings.forEach { w ->
-                            Text("⚠ $w", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFE082))
-                        }
                         Text(entry.pduPreviewHex, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
                         if (entry.payloadHex.isNotBlank()) {
                             Text(
@@ -668,9 +713,6 @@ private fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodySmall)
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange
-        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
