@@ -24,7 +24,8 @@ data class BroadcastEventLog(
     val timestampMs: Long,
     val channel: BroadcastChannel,
     val action: String,
-    val detail: String
+    val detail: String,
+    val meta: Map<String, String> = emptyMap()
 )
 
 object BroadcastLogStore {
@@ -56,18 +57,95 @@ object BroadcastLogStore {
         }
     }
 
-    fun record(channel: BroadcastChannel, action: String, detail: String) {
+    fun record(
+        channel: BroadcastChannel,
+        action: String,
+        detail: String,
+        meta: Map<String, String> = emptyMap()
+    ) {
         val entry = BroadcastEventLog(
             timestampMs = System.currentTimeMillis(),
             channel = channel,
             action = action,
-            detail = detail
+            detail = detail,
+            meta = meta
         )
         synchronized(this) {
             val updated = (listOf(entry) + _events.value).take(MAX_ITEMS)
             _events.value = updated
             saveToDisk(updated)
         }
+    }
+
+    fun recordHandover(
+        subId: Int,
+        rat: String,
+        plmn: String,
+        fromTac: Int,
+        fromCi: Long,
+        fromPci: Int,
+        toTac: Int,
+        toCi: Long,
+        toPci: Int,
+        earfcn: Int? = null,
+        band: String? = null,
+        rsrpDbm: Int? = null,
+        rsrqDb: Int? = null,
+        sinrDb: Double? = null,
+        dataActive: Boolean? = null
+    ) {
+        val now = System.currentTimeMillis()
+        val tacScope = if (fromTac == toTac) "INTRA_TAC" else "INTER_TAC"
+        val fromEnb = fromCi / 256L
+        val fromLcid = fromCi % 256L
+        val toEnb = toCi / 256L
+        val toLcid = toCi % 256L
+
+        val isPingPong = synchronized(this) {
+            val prevHandover = _events.value.firstOrNull {
+                it.channel == BroadcastChannel.CELL_TOWER_CHANGES &&
+                    it.meta["sub"] == subId.toString() &&
+                    (now - it.timestampMs) in 1..30_000L
+            }
+            prevHandover?.meta?.get("fromCi") == toCi.toString() &&
+                prevHandover.meta["toCi"] == fromCi.toString()
+        }
+
+        val flags = buildList {
+            add(tacScope)
+            if (isPingPong) add("PING_PONG")
+            dataActive?.let { add(if (it) "DATA_ACTIVE" else "IDLE") }
+        }.joinToString(",")
+
+        val rfParts = buildList {
+            band?.takeIf { it.isNotBlank() }?.let { add("band=$it") }
+            earfcn?.let { add("earfcn=$it") }
+            rsrpDbm?.let { add("rsrp=${it}dBm") }
+            rsrqDb?.let { add("rsrq=${it}dB") }
+            sinrDb?.let { add("sinr=${it}dB") }
+        }
+
+        val base = "sub=$subId $rat:$plmn:tac=$fromTac:ci=$fromCi(eNB=$fromEnb/LCID=$fromLcid):pci=$fromPci" +
+            " -> $rat:$plmn:tac=$toTac:ci=$toCi(eNB=$toEnb/LCID=$toLcid):pci=$toPci [$flags]"
+        val detail = if (rfParts.isEmpty()) base else "$base | ${rfParts.joinToString(" ")}"
+
+        val meta = buildMap {
+            put("sub", subId.toString())
+            put("fromCi", fromCi.toString())
+            put("toCi", toCi.toString())
+            put("tacScope", tacScope)
+            put("pingPong", isPingPong.toString())
+            band?.let { put("band", it) }
+            earfcn?.let { put("earfcn", it.toString()) }
+            rsrpDbm?.let { put("rsrp", it.toString()) }
+        }
+
+        record(
+            channel = BroadcastChannel.CELL_TOWER_CHANGES,
+            action = if (isPingPong) "HANDOVER_PING_PONG" else "HANDOVER",
+            detail = detail,
+            meta = meta
+        )
     }
 
     fun clear() {

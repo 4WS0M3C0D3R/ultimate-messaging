@@ -13,6 +13,8 @@ import android.telephony.CellIdentityNr
 import android.telephony.CellInfo
 import android.telephony.CellInfoLte
 import android.telephony.CellInfoNr
+import android.telephony.CellSignalStrengthLte
+import android.telephony.CellSignalStrengthNr
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -27,9 +29,23 @@ import com.ultimate.messaging.pdu.BroadcastLogStore
 object BroadcastController {
     private var telemetryReceiver: BroadcastReceiver? = null
 
-    private val cellExecutor = Executors.newSingleThreadExecutor()
-    private val lastServingSignature = ConcurrentHashMap<Int, String>()
+    private data class ServingCellSnapshot(
+        val signature: String,
+        val rat: String,
+        val plmn: String,
+        val tac: Int,
+        val ci: Long?,
+        val pci: Int,
+        val earfcnOrArfcn: Int?,
+        val band: String?,
+        val rsrpDbm: Int?,
+        val rsrqDb: Int?,
+        val sinrDb: Double?
+    )
 
+    private val cellExecutor = Executors.newSingleThreadExecutor()
+    private val lastServingSnapshot = ConcurrentHashMap<Int, ServingCellSnapshot>()
+    
     @Volatile
     private var cellCallbacksApi31: List<Pair<TelephonyManager, TelephonyCallback>> = emptyList()
 
@@ -120,19 +136,51 @@ object BroadcastController {
                 override fun onCellInfoChanged(cellInfo: MutableList<CellInfo>) {
                     if (!BroadcastPrefs.isEnabled(appContext, BroadcastChannel.CELL_TOWER_CHANGES)) return
                     val serving = cellInfo.firstOrNull { it.isRegistered } ?: return
-                    val sig = servingSignature(serving) ?: return
-                    val prev = lastServingSignature.put(subId, sig)
-                    if (prev != null && prev != sig) {
-                        BroadcastLogStore.record(
-                            channel = BroadcastChannel.CELL_TOWER_CHANGES,
-                            action = "HANDOVER",
-                            detail = "sub=$subId $prev ->$sig"
-                        )
+                    val snap = buildServingSnapshot(serving) ?: return
+                    val prev = lastServingSnapshot.put(subId, snap)
+                    if (prev != null && prev.signature != snap.signature) {
+                        if (
+                            prev.rat == "LTE" && snap.rat == "LTE" &&
+                            prev.ci != null && snap.ci != null &&
+                            prev.tac != CellInfo.UNAVAILABLE && snap.tac != CellInfo.UNAVAILABLE
+                        ) {
+                            BroadcastLogStore.recordHandover(
+                                subId = subId,
+                                rat = snap.rat,
+                                plmn = snap.plmn,
+                                fromTac = prev.tac,
+                                fromCi = prev.ci,
+                                fromPci = prev.pci,
+                                toTac = snap.tac,
+                                toCi = snap.ci,
+                                toPci = snap.pci,
+                                earfcn = snap.earfcnOrArfcn,
+                                band = snap.band,
+                                rsrpDbm = snap.rsrpDbm,
+                                rsrqDb = snap.rsrqDb,
+                                sinrDb = snap.sinrDb
+                            )
+                        } else {
+                            val rf = formatRfSuffix(snap)
+                            BroadcastLogStore.record(
+                                channel = BroadcastChannel.CELL_TOWER_CHANGES,
+                                action = "HANDOVER",
+                                detail = "sub=$subId ${prev.signature} -> ${snap.signature}$rf",
+                                meta = mapOf(
+                                    "sub" to subId.toString(),
+                                    "fromRat" to prev.rat,
+                                    "toRat" to snap.rat,
+                                    "band" to (snap.band ?: ""),
+                                    "rsrp" to (snap.rsrpDbm?.toString() ?: "")
+                                )
+                            )
+                        }
                     } else if (prev == null) {
+                        val rf = formatRfSuffix(snap)
                         BroadcastLogStore.record(
                             channel = BroadcastChannel.CELL_TOWER_CHANGES,
                             action = "SERVING_CELL",
-                            detail = "sub=$subId$sig"
+                            detail = "sub=$subId ${snap.signature}$rf"
                         )
                     }
                 }
@@ -152,18 +200,71 @@ object BroadcastController {
             }
             cellCallbacksApi31 = emptyList()
         }
-        lastServingSignature.clear()
+        lastServingSnapshot.clear()
     }
 
-    private fun servingSignature(info: CellInfo): String? = when (info) {
+    private fun buildServingSnapshot(info: CellInfo): ServingCellSnapshot? = when (info) {
         is CellInfoNr -> {
-            val id = info.cellIdentity as? CellIdentityNr
-            id?.let { "NR:${it.mccString}-${it.mncString}:tac=${it.tac}:nci=${it.nci}:pci=${it.pci}" }
+            val id = info.cellIdentity as? CellIdentityNr ?: return null
+            val ss = info.cellSignalStrength as? CellSignalStrengthNr
+            val plmn = "${id.mccString.orEmpty()}-${id.mncString.orEmpty()}"
+            val bands = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                id.bands.joinToString("/") { "n$it" }.ifBlank { null }
+            } else null
+            val rsrp = ss?.ssRsrp?.takeIf { it != CellInfo.UNAVAILABLE }
+            val rsrq = ss?.ssRsrq?.takeIf { it != CellInfo.UNAVAILABLE }
+            val sinr = ss?.ssSinrDb?.takeIf { it != CellInfo.UNAVAILABLE && it > -50.0 }?.toDouble()
+            val arfcn = id.nrarfcn.takeIf { it != CellInfo.UNAVAILABLE }
+            ServingCellSnapshot(
+                signature = "NR:$plmn:tac=${id.tac}:nci=${id.nci}:pci=${id.pci}",
+                rat = "NR",
+                plmn = plmn,
+                tac = id.tac,
+                ci = id.nci.takeIf { it != CellInfo.UNAVAILABLE.toLong() },
+                pci = id.pci,
+                earfcnOrArfcn = arfcn,
+                band = bands,
+                rsrpDbm = rsrp,
+                rsrqDb = rsrq,
+                sinrDb = sinr
+            )
         }
         is CellInfoLte -> {
             val id: CellIdentityLte = info.cellIdentity
-            "LTE:${id.mccString}-${id.mncString}:tac=${id.tac}:ci=${id.ci}:pci=${id.pci}"
+            val ss = info.cellSignalStrength as? CellSignalStrengthLte
+            val plmn = "${id.mccString.orEmpty()}-${id.mncString.orEmpty()}"
+            val bands = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                id.bands.joinToString("/") { "B$it" }.ifBlank { null }
+            } else null
+            val rsrp = ss?.rsrp?.takeIf { it != CellInfo.UNAVAILABLE }
+            val rsrq = ss?.rsrq?.takeIf { it != CellInfo.UNAVAILABLE }
+            val sinr = ss?.rssnr?.takeIf { it != CellInfo.UNAVAILABLE }?.toDouble()
+            val earfcn = id.earfcn.takeIf { it != CellInfo.UNAVAILABLE }
+            ServingCellSnapshot(
+                signature = "LTE:$plmn:tac=${id.tac}:ci=${id.ci}:pci=${id.pci}",
+                rat = "LTE",
+                plmn = plmn,
+                tac = id.tac,
+                ci = id.ci.takeIf { it != CellInfo.UNAVAILABLE.toLong() },
+                pci = id.pci,
+                earfcnOrArfcn = earfcn,
+                band = bands,
+                rsrpDbm = rsrp,
+                rsrqDb = rsrq,
+                sinrDb = sinr
+            )
         }
         else -> null
+    }
+
+    private fun formatRfSuffix(snap: ServingCellSnapshot): String {
+        val parts = buildList {
+            snap.band?.let { add("band=$it") }
+            snap.earfcnOrArfcn?.let { add("arfcn=$it") }
+            snap.rsrpDbm?.let { add("rsrp=${it}dBm") }
+            snap.rsrqDb?.let { add("rsrq=${it}dB") }
+            snap.sinrDb?.let { add("sinr=${it}dB") }
+        }
+        return if (parts.isEmpty()) "" else " | ${parts.joinToString(" ")}"
     }
 }
