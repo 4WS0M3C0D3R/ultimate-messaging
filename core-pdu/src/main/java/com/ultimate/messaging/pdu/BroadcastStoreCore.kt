@@ -167,11 +167,22 @@ object BroadcastLogStore {
                     val chName = obj.optString("ch", "")
                     val channel = BroadcastChannel.entries.firstOrNull { it.name == chName }
                         ?: return@mapNotNull null
+                                        val metaObj = obj.optJSONObject("meta")
+                    val metaMap = buildMap {
+                        if (metaObj != null) {
+                            val keys = metaObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                put(k, metaObj.optString(k, ""))
+                            }
+                        }
+                    }
                     BroadcastEventLog(
                         timestampMs = obj.optLong("ts", 0L),
                         channel = channel,
                         action = obj.optString("action", ""),
-                        detail = obj.optString("detail", "")
+                        detail = obj.optString("detail", ""),
+                        meta = metaMap
                     )
                 }.getOrNull()
             }
@@ -183,11 +194,15 @@ object BroadcastLogStore {
         runCatching {
             val tmp = File(file.parentFile, "$FILE_NAME.tmp")
             val payload = entries.joinToString("\n", postfix = if (entries.isEmpty()) "" else "\n") { ev ->
+                val metaJson = JSONObject().apply {
+                    ev.meta.forEach { (k, v) -> put(k, v) }
+                }
                 JSONObject()
                     .put("ts", ev.timestampMs)
                     .put("ch", ev.channel.name)
                     .put("action", ev.action)
                     .put("detail", ev.detail)
+                    .put("meta", metaJson)
                     .toString()
             }
             tmp.writeText(payload)

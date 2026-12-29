@@ -614,11 +614,35 @@ private fun formatMmsJson(ev: CapturedMmsEvent): String {
     return "{\"kind\":\"MMS\",\"id\":${ev.id},\"timestampMs\":${ev.timestampMs},\"type\":${escapeJson(ev.messageType)},\"txId\":${escapeJson(ev.transactionId)},\"from\":${escapeJson(ev.from)},\"size\":${ev.sizeBytes},\"url\":${escapeJson(ev.contentLocation)},\"rawHex\":${escapeJson(ev.rawHex)},\"fields\":$fieldsJson}"
 }
 
-private fun formatCellTsv(log: BroadcastEventLog): String =
-    "CELL-CB | ${log.channel.name} | ${log.action} | ${log.detail.ifBlank { log.channel.label }}"
+private fun formatCardTimestamp(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "--:--:--"
+    val sdf = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+    return sdf.format(java.util.Date(timestampMs))
+}
 
-private fun formatCellJson(log: BroadcastEventLog): String =
-    "{\"kind\":\"CELL_BROADCAST\",\"timestampMs\":${log.timestampMs},\"channel\":${escapeJson(log.channel.name)},\"action\":${escapeJson(log.action)},\"detail\":${escapeJson(log.detail)}}"
+@Composable
+private fun CardTimestamp(timestampMs: Long) {
+    Text(
+        text = formatCardTimestamp(timestampMs),
+        style = MaterialTheme.typography.labelSmall,
+        fontFamily = FontFamily.Monospace,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        softWrap = false
+    )
+}
+
+private fun formatCellTsv(log: BroadcastEventLog): String {
+    val metaPart = if (log.meta.isEmpty()) "" else " | meta=" + log.meta.entries.joinToString(",") { "${it.key}=${it.value}" }
+    return "CELL-CB | ts=${log.timestampMs} | ${log.channel.name} | ${log.action} | ${log.detail.ifBlank { log.channel.label }}$metaPart"
+}
+
+private fun formatCellJson(log: BroadcastEventLog): String {
+    val metaJson = log.meta.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+        "${escapeJson(k)}:${escapeJson(v)}"
+    }
+    return "{\"kind\":\"CELL_BROADCAST\",\"timestampMs\":${log.timestampMs},\"channel\":${escapeJson(log.channel.name)},\"action\":${escapeJson(log.action)},\"detail\":${escapeJson(log.detail)},\"meta\":$metaJson}"
+}
 
 private fun formatUnifiedTsv(item: UnifiedLabItem): String = when (item) {
     is UnifiedLabItem.Sr -> formatSrTsv(item.record)
@@ -649,6 +673,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     var activeInfo by remember { mutableStateOf<PduFieldSpec?>(null) }
     var protocol by remember { mutableStateOf(LabFeedProtocol.ALL) }
     var filter by remember { mutableStateOf(LabFilter.ALL) }
+    var muteTowerHandovers by remember { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf(ExportFormat.TSV) }
     var showHexInjector by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf("") }
@@ -674,7 +699,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         if (copyWithToast(context, label, text)) copiedKeys[key] = true
     }
 
-    val unifiedItems = remember(captured, smsDelivers, mmsEvents, broadcastLogs, protocol, filter) {
+    val unifiedItems = remember(captured, smsDelivers, mmsEvents, broadcastLogs, protocol, filter, muteTowerHandovers) {
         val merged = buildList {
             captured.forEach { add(UnifiedLabItem.Sr(it)) }
             smsDelivers.forEach { add(UnifiedLabItem.Sms(it)) }
@@ -684,12 +709,15 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         merged
             .filter { item ->
                 val protocolOk = protocol == LabFeedProtocol.ALL || item.protocol == protocol
+                val muteOk = !(muteTowerHandovers &&
+                    item is UnifiedLabItem.Cell &&
+                    item.log.channel == BroadcastChannel.CELL_TOWER_CHANGES)
                 val filterOk = when (filter) {
                     LabFilter.ALL -> true
                     LabFilter.DECODED -> item.isDecoded
                     LabFilter.PENDING -> !item.isDecoded
                 }
-                protocolOk && filterOk
+                protocolOk && muteOk && filterOk
             }
             .sortedByDescending { it.timestampMs }
     }
@@ -851,6 +879,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     )
                 )
             }
+            FilterChip(
+                selected = muteTowerHandovers,
+                onClick = { muteTowerHandovers = !muteTowerHandovers },
+                label = { Text(if (muteTowerHandovers) "Handovers Muted" else "Mute Handovers") }
+            )
             OutlinedButton(
                 onClick = {
                     val allSelected = unifiedItems.isNotEmpty() && unifiedItems.all { selected[it.stableKey] == true }
@@ -914,6 +947,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         if (entry.messageBody.isNotBlank()) Text("Sent: ${entry.messageBody}", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
+                                CardTimestamp(entry.timestampMs)
                                 StatusPill(entry.statusBadge, badgeColor)
                                 CopyStatusIcon(
                                     copied = copiedKeys["$cardKey:table"] == true,
@@ -1064,6 +1098,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         )
                                     }
                                 }
+                                CardTimestamp(entry.timestampMs)
                                 StatusPill("SMS-DELIVER", Color(0xFF00E5FF))
                                 CopyStatusIcon(
                                     copied = copiedKeys["$cardKey:copy"] == true,
@@ -1179,6 +1214,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         modifier = Modifier.clickable { expandedCards[cardKey] = !expanded }
                                     )
                                 }
+                                CardTimestamp(ev.timestampMs)
                                 StatusPill("WAP-PUSH", Color(0xFF64B5F6))
                                 CopyStatusIcon(
                                     copied = copiedKeys["$cardKey:copy"] == true,
@@ -1262,6 +1298,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                         )
                                     }
                                 }
+                                CardTimestamp(log.timestampMs)
                                 StatusPill("CELL-CB", accent)
                                 CopyStatusIcon(
                                     copied = copiedKeys["$cardKey:copy"] == true,
@@ -1275,11 +1312,19 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                                     )
                                 }
                             }
-                            AnimatedVisibility(visible = expanded) {
+                                                        AnimatedVisibility(visible = expanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Channel: ${log.channel.label}", style = MaterialTheme.typography.bodySmall)
                                     Text("Action: ${log.action}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                                     Text("Detail: ${log.detail.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    if (log.meta.isNotEmpty()) {
+                                        Text(
+                                            "Meta: " + log.meta.entries.joinToString(" ") { "${it.key}=${it.value}" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text("Timestamp: ${log.timestampMs}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                                 }
                             }
