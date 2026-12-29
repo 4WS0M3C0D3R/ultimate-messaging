@@ -654,7 +654,11 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -665,16 +669,8 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
     ) {
         Text(label, style = MaterialTheme.typography.bodySmall)
         Switch(
-            checked = enabled,
-            onCheckedChange = { checked ->
-                BroadcastPrefs.setEnabled(context, channel, checked)
-                states = BroadcastPrefs.allStates(context)
-                if (channel == BroadcastChannel.SYSTEM_TELEMETRY ||
-                    channel == BroadcastChannel.CELL_TOWER_CHANGES
-                ) {
-                    BroadcastController.syncRuntimeReceivers(context)
-                }
-            }
+            checked = checked,
+            onCheckedChange = onCheckedChange
         )
     }
 }

@@ -85,7 +85,11 @@ fun BroadcastTogglesDialog(onDismiss: () -> Unit) {
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(ev.detail.ifBlank { ev.action }, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    ev.detail.ifBlank { ev.channel.label }, // or ev.channel.name / your event's actual field
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+
                             }
                         }
                     }
