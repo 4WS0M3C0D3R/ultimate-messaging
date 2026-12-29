@@ -6,7 +6,6 @@ import android.content.Intent
 import android.provider.Telephony
 import android.util.Log
 import com.ultimate.messaging.pdu.IncomingCaptureStore
-import com.ultimate.messaging.specialsms.SpecialSmsDispatcher
 
 class DataSmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -28,10 +27,10 @@ class DataSmsDeliverReceiver : BroadcastReceiver() {
                         acc + (msg.userData ?: ByteArray(0))
                     }
                     val hex = if (payloadBytes.isNotEmpty()) {
-                        SpecialSmsDispatcher.bytesToHex(payloadBytes)
+                        payloadBytes.joinToString("") { "%02X".format(it) }
                     } else {
                         parts.joinToString("") { msg ->
-                            msg.pdu?.let { SpecialSmsDispatcher.bytesToHex(it) }.orEmpty()
+                            msg.pdu?.let { it.joinToString("") { b -> "%02X".format(b) } }.orEmpty()
                         }
                     }
                     val body = parts.joinToString("") { it.displayMessageBody.orEmpty() }
