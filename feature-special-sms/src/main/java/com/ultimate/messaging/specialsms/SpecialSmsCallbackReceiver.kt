@@ -22,17 +22,20 @@ class SpecialSmsCallbackReceiver : BroadcastReceiver() {
         val dest = intent.getStringExtra(SpecialSmsDispatcher.EXTRA_DESTINATION).orEmpty()
         val typeLabel = intent.getStringExtra(SpecialSmsDispatcher.EXTRA_TYPE_LABEL).orEmpty()
         val payloadHex = intent.getStringExtra(SpecialSmsDispatcher.EXTRA_PAYLOAD_HEX).orEmpty()
-        val pduBytes = intent.getByteArrayExtra("pdu")
+                val pduBytes = intent.getByteArrayExtra("pdu")
+            ?: intent.getByteArrayExtra("android.telephony.extra.PDU")
         val pduHex = pduBytes?.let { SpecialSmsDispatcher.bytesToHex(it) }
+        val errorCode = if (intent.hasExtra("errorCode")) intent.getIntExtra("errorCode", 0) else null
 
         when (intent.action) {
             SpecialSmsDispatcher.ACTION_SPECIAL_SMS_SENT -> {
                 val status = if (resultCode == Activity.RESULT_OK) "SENT_OK" else "SENT_ERR($resultCode)"
                 SpecialSmsDispatcher.updateCallbackStatus(reqId, status)
-                DeliveryReportStore.recordSentResult(
+                DeliveryReportStore.recordSentOutcome(
                     requestId = reqId,
                     destination = dest,
                     resultCode = resultCode,
+                    errorCode = errorCode,
                     note = "$typeLabel | ${payloadHex.take(32)}"
                 )
             }
@@ -43,7 +46,8 @@ class SpecialSmsCallbackReceiver : BroadcastReceiver() {
                     requestId = reqId,
                     destination = dest,
                     resultCode = resultCode,
-                    rawPduHex = pduHex
+                    rawPduHex = pduHex,
+                    note = "$typeLabel | ${payloadHex.take(32)}"
                 )
                 postDeliveryNotification(
                     context = context,

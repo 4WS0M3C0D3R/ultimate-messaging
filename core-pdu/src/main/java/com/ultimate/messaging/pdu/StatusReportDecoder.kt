@@ -37,6 +37,8 @@ object StatusReportDecoder {
 
         val tpIdx = smscEnd
         val firstOctet = bytes.getOrNull(tpIdx)?.toInt()?.and(0xFF) ?: 0
+        val tpMti = firstOctet and 0x03
+        val isStatusReportMti = tpMti == 0x02
         val srq = (firstOctet and 0x20) != 0
         val mms = (firstOctet and 0x04) != 0
         val msgRef = bytes.getOrNull(tpIdx + 1)?.toInt()?.and(0xFF) ?: 0
@@ -64,10 +66,10 @@ object StatusReportDecoder {
         val statusIdx = dtEnd
         val hasStatusByte = statusIdx < bytes.size
         val statusByte = if (hasStatusByte) bytes[statusIdx].toInt() and 0xFF else -1
-        val (statusLabel, statusColor) = if (hasStatusByte) {
-            classifyStatus(statusByte)
-        } else {
-            "TRUNCATED" to PduSectionColor.CRIMSON
+        val (statusLabel, statusColor) = when {
+            !isStatusReportMti -> "NON_SR_MTI_$tpMti" to PduSectionColor.AMBER
+            hasStatusByte -> classifyStatus(statusByte)
+            else -> "TRUNCATED" to PduSectionColor.CRIMSON
         }
 
         val tpMtiRange = tpIdx.coerceAtMost(bytes.size) until (tpIdx + 1).coerceAtMost(bytes.size)

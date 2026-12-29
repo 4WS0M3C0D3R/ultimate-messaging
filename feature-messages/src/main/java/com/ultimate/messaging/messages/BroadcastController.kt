@@ -213,7 +213,9 @@ object BroadcastController {
             } else null
             val rsrp = ss?.ssRsrp?.takeIf { it != CellInfo.UNAVAILABLE }
             val rsrq = ss?.ssRsrq?.takeIf { it != CellInfo.UNAVAILABLE }
-            val sinr = ss?.ssSinrDb?.takeIf { it != CellInfo.UNAVAILABLE && it > -50.0 }?.toDouble()
+            val sinr = ss?.ssSinr
+                ?.takeIf { it != CellInfo.UNAVAILABLE && it > -50 }
+                ?.toDouble()
             val arfcn = id.nrarfcn.takeIf { it != CellInfo.UNAVAILABLE }
             ServingCellSnapshot(
                 signature = "NR:$plmn:tac=${id.tac}:nci=${id.nci}:pci=${id.pci}",
@@ -245,7 +247,7 @@ object BroadcastController {
                 rat = "LTE",
                 plmn = plmn,
                 tac = id.tac,
-                ci = id.ci.takeIf { it != CellInfo.UNAVAILABLE.toLong() },
+                ci = id.ci.takeIf { it != CellInfo.UNAVAILABLE }?.toLong(),
                 pci = id.pci,
                 earfcnOrArfcn = earfcn,
                 band = bands,

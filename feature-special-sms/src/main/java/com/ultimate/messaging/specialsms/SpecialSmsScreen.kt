@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Send
@@ -659,7 +660,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                     Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
                 }
             ) {
-                Icon(Icons.Outlined.Send, contentDescription = null)
+                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null)
                 Text(
                     when {
                         isLoopback -> "  Inject Loopback MMS"

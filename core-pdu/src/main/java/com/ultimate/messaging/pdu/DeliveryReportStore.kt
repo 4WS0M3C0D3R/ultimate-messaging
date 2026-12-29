@@ -46,7 +46,8 @@ object DeliveryReportStore {
     fun recordDeliveryPdu(
         destination: String,
         messageBody: String,
-        rawPduHex: String
+        rawPduHex: String,
+        requestId: Long? = null
     ) {
         synchronized(lock) {
             val cleanHex = rawPduHex.trim().uppercase()
@@ -54,10 +55,11 @@ object DeliveryReportStore {
             val badge = "0x%02X".format(decoded.statusCode and 0xFF)
             val current = _reports.value.toMutableList()
             val pendingIdx = current.indexOfFirst {
-                it.rawPduHex.isNullOrBlank() && samePhone(it.destination, destination)
+                (requestId != null && requestId > 0L && it.id == requestId) ||
+                    (it.rawPduHex.isNullOrBlank() && samePhone(it.destination, destination))
             }
             val updated = DeliveryReportRecord(
-                id = if (pendingIdx >= 0) current[pendingIdx].id else System.currentTimeMillis(),
+                id = if (pendingIdx >= 0) current[pendingIdx].id else (requestId ?: System.currentTimeMillis()),
                 destination = destination.ifBlank {
                     if (pendingIdx >= 0) current[pendingIdx].destination else "UNKNOWN"
                 },
@@ -79,31 +81,38 @@ object DeliveryReportStore {
     fun recordProviderStatus(
         destination: String,
         messageBody: String,
-        providerStatus: Int
+        providerStatus: Int,
+        requestId: Long? = null
     ) {
         synchronized(lock) {
-            val mappedCode = when (providerStatus) {
+            val isSentinelOk = providerStatus == -1 && messageBody.isBlank()
+            val mappedCode: Int? = when (providerStatus) {
                 Telephony.Sms.STATUS_COMPLETE -> 0x00
                 Telephony.Sms.STATUS_PENDING -> 0x20
                 Telephony.Sms.STATUS_FAILED -> 0x40
+                -1 -> null
                 else -> providerStatus
             }
-            val badge = if (mappedCode == 0x00) {
-                "ACK_NO_PDU"
-            } else {
-                "PROV:0x%02X".format(mappedCode and 0xFF)
+            val badge = when {
+                mappedCode == 0x00 -> "ACK_NO_PDU"
+                providerStatus == -1 -> "ACK_NO_PDU_0xFF"
+                mappedCode != null -> "PROV:0x%02X".format(mappedCode and 0xFF)
+                else -> "NO_PDU"
             }
             val current = _reports.value.toMutableList()
-            val idx = current.indexOfFirst { samePhone(it.destination, destination) && it.rawPduHex == null }
+            val idx = current.indexOfFirst {
+                (requestId != null && requestId > 0L && it.id == requestId) ||
+                    (samePhone(it.destination, destination) && it.rawPduHex == null)
+            }
             val record = DeliveryReportRecord(
-                id = if (idx >= 0) current[idx].id else System.currentTimeMillis(),
+                id = if (idx >= 0) current[idx].id else (requestId ?: System.currentTimeMillis()),
                 destination = destination.ifBlank { "PROVIDER" },
                 messageBody = messageBody.ifBlank {
                     if (idx >= 0) current[idx].messageBody else ""
                 },
                 timestampMs = System.currentTimeMillis(),
                 rawPduHex = null,
-                statusCode = mappedCode,
+                statusCode = if (isSentinelOk) null else mappedCode,
                 statusBadge = badge
             )
             if (idx >= 0) current[idx] = record else current.add(0, record)
@@ -125,6 +134,46 @@ object DeliveryReportStore {
         )
     }
 
+    fun recordSentOutcome(
+        requestId: Long = 0L,
+        destination: String = "",
+        resultCode: Int,
+        errorCode: Int? = null,
+        note: String = ""
+    ) {
+        synchronized(lock) {
+            val current = _reports.value.toMutableList()
+            val idx = current.indexOfFirst {
+                (requestId > 0L && it.id == requestId) ||
+                    (it.rawPduHex.isNullOrBlank() && it.statusCode == null && samePhone(it.destination, destination))
+            }
+            val code = errorCode ?: resultCode
+            val sentTag = if (code == -1 || code == 0) "SENT_OK" else "SENT_ERR($code)"
+            if (idx >= 0) {
+                val existing = current[idx]
+                val body = if (existing.messageBody.contains("[")) existing.messageBody
+                else listOfNotNull(existing.messageBody.takeIf { it.isNotBlank() }, "[$sentTag]").joinToString(" ")
+                current[idx] = existing.copy(messageBody = body)
+            } else if (destination.isNotBlank()) {
+                current.add(
+                    0,
+                    DeliveryReportRecord(
+                        id = if (requestId > 0L) requestId else System.currentTimeMillis(),
+                        destination = destination,
+                        messageBody = if (note.isNotBlank()) "$note [$sentTag]" else sentTag,
+                        timestampMs = System.currentTimeMillis(),
+                        rawPduHex = null,
+                        statusCode = null,
+                        statusBadge = sentTag
+                    )
+                )
+            }
+            val next = current.take(MAX_DELIVERY_RECORDS)
+            _reports.value = next
+            DeliveryLabPersistence.saveReports(next)
+        }
+    }
+
     fun recordSentResult(
         requestId: Long = 0L,
         destination: String = "",
@@ -132,11 +181,12 @@ object DeliveryReportStore {
         note: String = "",
         errorCode: Int? = null
     ) {
-        val statusToReport = errorCode ?: resultCode
-        recordProviderStatus(
+        recordSentOutcome(
+            requestId = requestId,
             destination = destination,
-            messageBody = note,
-            providerStatus = statusToReport
+            resultCode = resultCode,
+            errorCode = errorCode,
+            note = note
         )
     }
 
@@ -151,13 +201,15 @@ object DeliveryReportStore {
             recordDeliveryPdu(
                 destination = destination,
                 messageBody = note,
-                rawPduHex = rawPduHex
+                rawPduHex = rawPduHex,
+                requestId = requestId
             )
         } else {
             recordProviderStatus(
                 destination = destination,
                 messageBody = note,
-                providerStatus = resultCode
+                providerStatus = resultCode,
+                requestId = requestId
             )
         }
     }
