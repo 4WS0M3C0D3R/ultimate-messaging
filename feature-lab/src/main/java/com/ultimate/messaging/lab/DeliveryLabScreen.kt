@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.ultimate.messaging.pdu.BroadcastChannel
 import com.ultimate.messaging.messages.BroadcastEventLog
 import com.ultimate.messaging.messages.BroadcastLogStore
 import com.ultimate.messaging.pdu.CapturedMmsEvent
@@ -736,7 +737,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         LabFeedProtocol.SMS_DELIVER -> IncomingCaptureStore.recordSmsDeliver(hexDest, "Manual PDU", -1, clean)
                         LabFeedProtocol.MMS -> IncomingCaptureStore.recordMmsEvent("manual-wap", "", hexDest, "", clean.length / 2, -1, clean)
                         LabFeedProtocol.CELL_BROADCAST -> BroadcastLogStore.record(
-                            com.ultimate.messaging.messages.BroadcastChannel.CELL_TOWER_CHANGES,
+                            BroadcastChannel.CELL_TOWER_CHANGES,
                             "MANUAL_HEX",
                             clean
                         )

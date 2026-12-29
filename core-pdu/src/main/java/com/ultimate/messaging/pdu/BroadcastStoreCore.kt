@@ -1,4 +1,4 @@
-package com.ultimate.messaging.messages
+package com.ultimate.messaging.pdu
 
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -6,6 +6,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
+
+enum class BroadcastChannel(
+    val prefKey: String,
+    val label: String,
+    val defaultEnabled: Boolean
+) {
+    SMS_STATUS("toggle_sms_status", "SMS/MMS Sent & Delivery", true),
+    SMS_INCOMING("toggle_sms_incoming", "Incoming SMS (Deliver/Recv)", true),
+    WAP_PUSH_MMS("toggle_wap_push_mms", "WAP Push / MMS Notify", true),
+    EMERGENCY_CB("toggle_emergency_cb", "Emergency / Cell Broadcast Lab", false),
+    SYSTEM_TELEMETRY("toggle_system_telemetry", "SIM / Boot / Network Events", false),
+    CELL_TOWER_CHANGES("toggle_cell_tower_changes", "Cell Tower / Handover Events", false)
+}
 
 data class BroadcastEventLog(
     val timestampMs: Long,
@@ -61,9 +74,7 @@ object BroadcastLogStore {
         synchronized(this) {
             _events.value = emptyList()
             logFile?.let { file ->
-                if (file.exists()) {
-                    runCatching { file.delete() }
-                }
+                if (file.exists()) runCatching { file.delete() }
             }
         }
     }
@@ -71,22 +82,21 @@ object BroadcastLogStore {
     private fun loadFromDisk(file: File): List<BroadcastEventLog> {
         if (!file.exists()) return emptyList()
         return runCatching {
-            file.readLines()
-                .asSequence()
-                .mapNotNull { line ->
-                    if (line.isBlank()) return@mapNotNull null
-                    runCatching {
-                        val obj = JSONObject(line)
-                        val ts = obj.optLong("ts", 0L)
-                        val chName = obj.optString("ch", "")
-                        val channel = BroadcastChannel.entries.firstOrNull { it.name == chName }
-                            ?: return@mapNotNull null
-                        val action = obj.optString("action", "")
-                        val detail = obj.optString("detail", "")
-                        BroadcastEventLog(ts, channel, action, detail)
-                    }.getOrNull()
-                }
-                .toList()
+            file.readLines().mapNotNull { line ->
+                if (line.isBlank()) return@mapNotNull null
+                runCatching {
+                    val obj = JSONObject(line)
+                    val chName = obj.optString("ch", "")
+                    val channel = BroadcastChannel.entries.firstOrNull { it.name == chName }
+                        ?: return@mapNotNull null
+                    BroadcastEventLog(
+                        timestampMs = obj.optLong("ts", 0L),
+                        channel = channel,
+                        action = obj.optString("action", ""),
+                        detail = obj.optString("detail", "")
+                    )
+                }.getOrNull()
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -94,7 +104,7 @@ object BroadcastLogStore {
         val file = logFile ?: return
         runCatching {
             val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-            val payload = entries.joinToString(separator = "\n", postfix = if (entries.isEmpty()) "" else "\n") { ev ->
+            val payload = entries.joinToString("\n", postfix = if (entries.isEmpty()) "" else "\n") { ev ->
                 JSONObject()
                     .put("ts", ev.timestampMs)
                     .put("ch", ev.channel.name)

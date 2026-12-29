@@ -47,6 +47,9 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.ultimate.messaging.pdu.BroadcastChannel
+import com.ultimate.messaging.pdu.BroadcastEventLog
+import com.ultimate.messaging.pdu.BroadcastLogStore
 
 private fun channelAccentColor(channel: BroadcastChannel): Color = when (channel) {
     BroadcastChannel.SMS_STATUS -> Color(0xFF00E676)
