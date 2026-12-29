@@ -664,6 +664,17 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodySmall)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = enabled,
+            onCheckedChange = { checked ->
+                BroadcastPrefs.setEnabled(context, channel, checked)
+                states = BroadcastPrefs.allStates(context)
+                if (channel == BroadcastChannel.SYSTEM_TELEMETRY ||
+                    channel == BroadcastChannel.CELL_TOWER_CHANGES
+                ) {
+                    BroadcastController.syncRuntimeReceivers(context)
+                }
+            }
+        )
     }
 }
