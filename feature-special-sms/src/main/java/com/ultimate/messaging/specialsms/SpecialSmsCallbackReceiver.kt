@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.ultimate.messaging.pdu.DeliveryReportStore
+import com.ultimate.messaging.pdu.SpecialSmsLabStore
 
 class SpecialSmsCallbackReceiver : BroadcastReceiver() {
 
@@ -32,6 +33,7 @@ class SpecialSmsCallbackReceiver : BroadcastReceiver() {
             SpecialSmsDispatcher.ACTION_SPECIAL_SMS_SENT -> {
                 val status = if (resultCode == Activity.RESULT_OK) "SENT_OK" else "SENT_ERR($resultCode)"
                 SpecialSmsDispatcher.updateCallbackStatus(reqId, status)
+                SpecialSmsLabStore.updateCallbackStatus(reqId, status)
                 DeliveryReportStore.recordSentOutcome(
                     requestId = reqId,
                     destination = dest,
@@ -43,6 +45,7 @@ class SpecialSmsCallbackReceiver : BroadcastReceiver() {
             SpecialSmsDispatcher.ACTION_SPECIAL_SMS_DELIVERED -> {
                 val status = if (resultCode == Activity.RESULT_OK) "DELIVERED" else "DELIV_ERR($resultCode)"
                 SpecialSmsDispatcher.updateCallbackStatus(reqId, status, deliveryPduHex = pduHex)
+                SpecialSmsLabStore.updateCallbackStatus(reqId, status, deliveryPduHex = pduHex)
                 val normalizedStatus = if (pduHex == null && resultCode == Activity.RESULT_OK) {
                     Telephony.Sms.STATUS_COMPLETE
                 } else {

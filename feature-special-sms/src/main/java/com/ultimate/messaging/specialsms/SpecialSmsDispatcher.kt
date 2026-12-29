@@ -8,6 +8,8 @@ import android.os.Build
 import android.telephony.SmsManager
 import com.ultimate.messaging.pdu.DeliveryReportStore
 import com.ultimate.messaging.pdu.IncomingCaptureStore
+import com.ultimate.messaging.pdu.SpecialSmsLabRecord
+import com.ultimate.messaging.pdu.SpecialSmsLabStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -197,7 +199,7 @@ object SpecialSmsDispatcher {
             "DATA=${bytesToHex(payloadBytes).take(96)}"
     }
 
-    fun updateCallbackStatus(requestId: Long, status: String, deliveryPduHex: String? = null) {
+        fun updateCallbackStatus(requestId: Long, status: String, deliveryPduHex: String? = null) {
         if (requestId <= 0L) return
         _history.update { list ->
             list.map { entry ->
@@ -211,6 +213,7 @@ object SpecialSmsDispatcher {
                 }
             }
         }
+        SpecialSmsLabStore.updateCallbackStatus(requestId, status, deliveryPduHex)
     }
 
     @SuppressLint("MissingPermission")
@@ -386,9 +389,25 @@ object SpecialSmsDispatcher {
             callbackStatus = callbackStatus
         )
         _history.update { listOf(entry) + it.take(49) }
+        SpecialSmsLabStore.upsert(
+            SpecialSmsLabRecord(
+                id = entry.id,
+                timestampMs = entry.timestampMs,
+                typeLabel = entry.typeLabel,
+                destination = entry.destination,
+                summary = entry.summary,
+                pduPreviewHex = entry.pduPreviewHex,
+                payloadHex = payloadHex,
+                warnings = warnings,
+                callbackStatus = callbackStatus,
+                deliveryPduHex = entry.deliveryPduHex
+            )
+        )
     }
+
 
     fun clearHistory() {
         _history.value = emptyList()
+        SpecialSmsLabStore.clear()
     }
 }

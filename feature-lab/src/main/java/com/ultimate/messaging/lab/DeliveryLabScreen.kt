@@ -85,8 +85,8 @@ import com.ultimate.messaging.pdu.PduSection
 import com.ultimate.messaging.pdu.PduSectionColor
 import com.ultimate.messaging.pdu.SmsDeliverDecoder
 import com.ultimate.messaging.pdu.StatusReportDecoder
-import com.ultimate.messaging.specialsms.SpecialSmsDispatcher
-import com.ultimate.messaging.specialsms.SpecialSmsLogEntry
+import com.ultimate.messaging.pdu.SpecialSmsLabRecord
+import com.ultimate.messaging.pdu.SpecialSmsLabStore
 import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.min
@@ -127,7 +127,7 @@ private sealed interface UnifiedLabItem {
         override val isDecoded = item.rawPduHex.isNotBlank()
     }
 
-    data class Special(val entry: SpecialSmsLogEntry) : UnifiedLabItem {
+        data class Special(val entry: SpecialSmsLabRecord) : UnifiedLabItem {
         override val stableKey = "spec_${entry.id}_${entry.timestampMs}"
         override val id = entry.id
         override val protocol = LabFeedProtocol.SPECIAL_SMS
@@ -592,7 +592,7 @@ private fun formatSrJson(entry: DeliveryReportRecord): String {
     }
 }
 
-private fun formatSpecialTsv(entry: SpecialSmsLogEntry): String = buildString {
+private fun formatSpecialTsv(entry: SpecialSmsLabRecord): String = buildString {
     appendLine("SPECIAL-SMS | #${entry.id} | ${entry.typeLabel} | To: ${entry.destination.ifBlank { "LOCAL" }} | ${entry.callbackStatus}")
     appendLine("SUMMARY\t${entry.summary}")
     appendLine("PREVIEW\t${entry.pduPreviewHex}")
@@ -600,7 +600,7 @@ private fun formatSpecialTsv(entry: SpecialSmsLogEntry): String = buildString {
     entry.deliveryPduHex?.takeIf { it.isNotBlank() }?.let { append("DELIVERY_PDU\t$it") }
 }
 
-private fun formatSpecialJson(entry: SpecialSmsLogEntry): String {
+private fun formatSpecialJson(entry: SpecialSmsLabRecord): String {
     val warningsJson = entry.warnings.joinToString(prefix = "[", postfix = "]", transform = ::escapeJson)
     return "{\"kind\":\"SPECIAL_SMS\",\"id\":${entry.id},\"timestampMs\":${entry.timestampMs},\"type\":${escapeJson(entry.typeLabel)},\"to\":${escapeJson(entry.destination)},\"status\":${escapeJson(entry.callbackStatus)},\"summary\":${escapeJson(entry.summary)},\"preview\":${escapeJson(entry.pduPreviewHex)},\"payloadHex\":${escapeJson(entry.payloadHex)},\"deliveryPduHex\":${entry.deliveryPduHex?.let(::escapeJson) ?: "null"},\"warnings\":$warningsJson}"
 }
@@ -1098,7 +1098,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val captured by DeliveryReportStore.reports.collectAsState()
     val smsDelivers by IncomingCaptureStore.smsDelivers.collectAsState()
-    val specialHistory by SpecialSmsDispatcher.history.collectAsState()
+        val specialHistory by SpecialSmsLabStore.records.collectAsState()
     val mmsEvents by IncomingCaptureStore.mmsEvents.collectAsState()
     val broadcastLogs by BroadcastLogStore.events.collectAsState()
     val radarSnapshot by GnssRadarTracker.snapshot.collectAsState()
@@ -1268,13 +1268,13 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                         LabFeedProtocol.ALL -> {
                             DeliveryReportStore.clearAll()
                             IncomingCaptureStore.clearSmsDelivers()
-                            SpecialSmsDispatcher.clearHistory()
+                            SpecialSmsLabStore.clear()
                             IncomingCaptureStore.clearMmsEvents()
                             BroadcastLogStore.clear()
                         }
                         LabFeedProtocol.STATUS_REPORT -> DeliveryReportStore.clearAll()
                         LabFeedProtocol.SMS_DELIVER -> IncomingCaptureStore.clearSmsDelivers()
-                        LabFeedProtocol.SPECIAL_SMS -> SpecialSmsDispatcher.clearHistory()
+                        LabFeedProtocol.SPECIAL_SMS -> SpecialSmsLabStore.clear()
                         LabFeedProtocol.MMS -> IncomingCaptureStore.clearMmsEvents()
                         LabFeedProtocol.CELL_BROADCAST -> BroadcastLogStore.clear()
                     }
