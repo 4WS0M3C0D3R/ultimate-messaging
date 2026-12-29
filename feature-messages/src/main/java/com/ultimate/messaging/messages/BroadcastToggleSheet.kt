@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +36,9 @@ fun BroadcastTogglesDialog(onDismiss: () -> Unit) {
     var states by remember { mutableStateOf(BroadcastPrefs.allStates(context)) }
     val events by BroadcastLogStore.events.collectAsState()
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    LaunchedEffect(context) {
+        states = BroadcastPrefs.allStates(context)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -86,7 +90,7 @@ fun BroadcastTogglesDialog(onDismiss: () -> Unit) {
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    ev.detail.ifBlank { ev.channel.label }, // or ev.channel.name / your event's actual field
+                                    ev.detail.ifBlank { "${ev.action} · ${ev.channel.label}" },
                                     style = MaterialTheme.typography.bodySmall
                                 )
 

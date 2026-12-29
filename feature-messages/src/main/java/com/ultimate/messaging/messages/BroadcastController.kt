@@ -81,7 +81,16 @@ object BroadcastController {
             Manifest.permission.READ_PHONE_STATE
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (!enabled || !hasFineLocation || !hasPhoneState) {
+        if (!enabled) {
+            unregisterCellListeners()
+            return
+        }
+        if (!hasFineLocation || !hasPhoneState) {
+            BroadcastLogStore.record(
+                channel = BroadcastChannel.CELL_TOWER_CHANGES,
+                action = "PERM_MISSING",
+                detail = "fineLoc=$hasFineLocation phoneState=$hasPhoneState"
+            )
             unregisterCellListeners()
             return
         }

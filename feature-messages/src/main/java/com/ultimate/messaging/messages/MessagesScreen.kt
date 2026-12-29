@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.AlertDialog
@@ -144,6 +145,7 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
 
     var inspectedMms by remember { mutableStateOf<SmsRecord?>(null) }
     var inspectedParts by remember { mutableStateOf<List<MmsPartInfo>>(emptyList()) }
+    var showBroadcastToggles by remember { mutableStateOf(false) }
 
     val currentSubId = activeSims.getOrNull(selectedSimIndex)?.subscriptionId ?: -1
     val capturedReports by DeliveryReportStore.reports.collectAsState()
@@ -417,6 +419,10 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
         )
     }
 
+    if (showBroadcastToggles) {
+        BroadcastTogglesDialog(onDismiss = { showBroadcastToggles = false })
+    }
+
     val dateFmt = remember { SimpleDateFormat("dd MMM HH:mm:ss", Locale.getDefault()) }
 
     Scaffold(
@@ -438,7 +444,15 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
             ) {
                 Text("Messages", style = MaterialTheme.typography.headlineSmall)
                 IconButton(onClick = { refreshTick++ }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                    Row {
+                        IconButton(onClick = { showBroadcastToggles = true }) {
+                            Icon(Icons.Outlined.Sensors, contentDescription = "Broadcast toggles")
+                        }
+                        IconButton(onClick = { refreshTick++ }) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                        }
+                    }
+
                 }
             }
 
@@ -461,7 +475,8 @@ fun MessagesScreen(modifier: Modifier = Modifier) {
                                 Manifest.permission.SEND_SMS,
                                 Manifest.permission.RECEIVE_MMS,
                                 Manifest.permission.RECEIVE_WAP_PUSH,
-                                Manifest.permission.READ_PHONE_STATE
+                                Manifest.permission.READ_PHONE_STATE,
+                                Manifest.permission.ACCESS_FINE_LOCATION
                             )
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 perms.add(Manifest.permission.READ_PHONE_NUMBERS)
