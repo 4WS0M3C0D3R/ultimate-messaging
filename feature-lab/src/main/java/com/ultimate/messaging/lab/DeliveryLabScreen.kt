@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -841,8 +842,10 @@ private fun constellationColor(label: String): Color = when (label) {
 @Composable
 private fun OfflineGnssRadarCard(
     snapshot: GnssRadarSnapshot,
+    copied: Boolean,
     onToggleListen: () -> Unit,
-    onResetAlerts: () -> Unit
+    onResetAlerts: () -> Unit,
+    onCopy: () -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -868,6 +871,13 @@ private fun OfflineGnssRadarCard(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(modifier = Modifier.alpha(if (snapshot.satellites.isNotEmpty()) 1f else 0.35f)) {
+                        CopyStatusIcon(
+                            copied = copied,
+                            desc = "Copy GNSS Radar",
+                            onClick = { if (snapshot.satellites.isNotEmpty()) onCopy() }
+                        )
+                    }
                     OutlinedButton(onClick = onResetAlerts) { Text("Reset Alerts") }
                     Button(onClick = onToggleListen) { Text(if (snapshot.active) "Stop" else "Listen") }
                 }
@@ -972,6 +982,18 @@ private fun OfflineGnssRadarCard(
                 }
             }
         }
+    }
+}
+
+private fun formatGnssRadarTsv(snap: GnssRadarSnapshot): String = buildString {
+    appendLine("GNSS-RADAR | ts=${snap.lastUpdateMs} | active=${snap.active} | SVs=${snap.satellites.size} | Fix=${snap.usedInFixCount} | >=32dB=${snap.strongLockCount}")
+    if (snap.constellationCounts.isNotEmpty()) {
+        appendLine("CONSTELLATIONS\t" + snap.constellationCounts.entries.joinToString(",") { "${it.key}:${it.value}" })
+    }
+    snap.lastAlertSummary?.let { appendLine("LAST_ALERT\t$it") }
+    snap.satellites.forEach { sv ->
+        val freq = sv.carrierFreqMhz?.let { "${"%.1f".format(it)}MHz" } ?: "—"
+        appendLine("${sv.constellationLabel}#${sv.svid}\taz=${sv.azimuthDeg.toInt()}°\tel=${sv.elevationDeg.toInt()}°\tcn0=${"%.1f".format(sv.cn0DbHz)}\tfreq=$freq\tfix=${sv.usedInFix}")
     }
 }
 
@@ -1229,7 +1251,10 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 onToggleListen = {
                     if (radarSnapshot.active) GnssRadarTracker.stop() else GnssRadarTracker.start(context)
                 },
-                onResetAlerts = { GnssRadarTracker.resetAlertHistory() }
+                onResetAlerts = { GnssRadarTracker.resetAlertHistory() },
+                onCopy = {
+                    triggerCopy("gnss_radar_copy", "GNSS Radar", formatGnssRadarTsv(radarSnapshot))
+                }
             )
         }
 
