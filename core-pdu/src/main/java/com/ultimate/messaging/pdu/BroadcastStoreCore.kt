@@ -128,7 +128,7 @@ object BroadcastLogStore {
 
         val base = "sub=$subId$rat:$plmn:tac=$fromTac:ci=$fromCi(eNB=$fromEnb/LCID=$fromLcid):pci=$fromPci" +
             " -> $rat:$plmn:tac=$toTac:ci=$toCi(eNB=$toEnb/LCID=$toLcid):pci=$toPci [$flags]"
-        val detail = if (rfParts.isEmpty()) base else "$base \vert{}${rfParts.joinToString(" ")}"
+        val detail = if (rfParts.isEmpty()) base else "$base | ${rfParts.joinToString(" ")}"
 
         val meta = buildMap {
             putAll(extraMeta)
