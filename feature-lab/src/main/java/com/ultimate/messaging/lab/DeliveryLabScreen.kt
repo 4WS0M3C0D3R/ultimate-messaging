@@ -539,7 +539,12 @@ private fun formatSrTsv(entry: DeliveryReportRecord): String {
         }
     } else {
         val sentHex = textToPduHex(entry.messageBody)
-        "SR | To: ${entry.destination}\nMETA\t${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg\nSENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}\nStatus: Pending PDU callback"
+                val statusLine = if (entry.statusCode != null) {
+            "Status: Callback received (${entry.statusBadge}, no raw PDU)"
+        } else {
+            "Status: Pending PDU callback"
+        }
+        "SR | To: ${entry.destination}\nMETA\t${telemetry.encodingHint} ${telemetry.charCount}ch/${telemetry.segmentEstimate}seg\nSENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}\n$statusLine"
     }
 }
 
@@ -929,10 +934,15 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                             AnimatedVisibility(visible = expanded) {
                                 val decoded = decodedSr
                                 if (decoded == null) {
+                                    val fallbackText = if (entry.statusCode != null) {
+                                        "Callback received (${entry.statusBadge}) • No raw PDU bytes attached by carrier/OS"
+                                    } else {
+                                        "Sent • Awaiting SMS-STATUS-REPORT PDU"
+                                    }
                                     Text(
-                                        "Sent • Awaiting SMS-STATUS-REPORT PDU",
+                                        fallbackText,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFFFFCA28)
+                                        color = if (entry.statusCode != null) Color(0xFF00E676) else Color(0xFFFFCA28)
                                     )
                                 } else {
                                     val sentHex = remember(entry.messageBody) { textToPduHex(entry.messageBody) }

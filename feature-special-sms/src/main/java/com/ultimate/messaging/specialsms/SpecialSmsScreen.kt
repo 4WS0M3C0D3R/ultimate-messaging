@@ -7,7 +7,6 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -106,6 +105,11 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
     var wspTidHex by remember { mutableStateOf("01") }
     var wspContentTypeHex by remember { mutableStateOf("B4") }
 
+    // Cell Broadcast lab metadata
+    var cbChannelText by remember { mutableStateOf("") }
+    var cbSerialHex by remember { mutableStateOf("1000") }
+    var cbGeoScopeText by remember { mutableStateOf("0") }
+
     // UX modes: scoped by default, unrestricted toggle reveals everything
     var noRestrictions by remember { mutableStateOf(false) }
     var showRawHex by remember { mutableStateOf(false) }
@@ -116,22 +120,40 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
         pidHex = "%02X".format(t.defaultPid)
         dcsHex = "%02X".format(t.defaultDcs)
         destPortText = t.defaultPort?.toString().orEmpty()
+        cbChannelText = t.defaultCbChannel?.toString().orEmpty()
+        //useBinaryApi = t.supportsRadioSend && (
         useBinaryApi = (
-            t == SpecialSmsType.PORT_16BIT_DATA ||
+            t == SpecialSmsType.PORT_8BIT_DATA ||
+                t == SpecialSmsType.PORT_16BIT_DATA ||
                 t.category == SpecialTransportCategory.WAP_PUSH ||
                 t.category == SpecialTransportCategory.MMS_PROBES
             )
-        if (t == SpecialSmsType.HUSHSMS_MMS_PING) {
-            mmsKind = MmsMessageKind.PING_SYNTHETIC
-            includeCustomCancelTag = true
-            if (mmsCancelId.isBlank()) mmsCancelId = "1234"
+        when (t) {
+            SpecialSmsType.HUSHSMS_MMS_PING -> {
+                mmsKind = MmsMessageKind.PING_SYNTHETIC
+                includeCustomCancelTag = true
+                if (mmsCancelId.isBlank()) mmsCancelId = "1234"
+            }
+            SpecialSmsType.MMS_NOTIFY_RESP_IND -> mmsKind = MmsMessageKind.NOTIFY_RESP_IND
+            SpecialSmsType.MMS_SEND_CONF -> mmsKind = MmsMessageKind.SEND_CONF
+            SpecialSmsType.MMS_RETRIEVE_CONF -> mmsKind = MmsMessageKind.RETRIEVE_CONF
+            SpecialSmsType.MMS_ACKNOWLEDGE_IND -> mmsKind = MmsMessageKind.ACKNOWLEDGE_IND
+            SpecialSmsType.MMS_DELIVERY_IND -> mmsKind = MmsMessageKind.DELIVERY_IND
+            SpecialSmsType.MMS_READ_ORIG_IND -> mmsKind = MmsMessageKind.READ_ORIG_IND
+            SpecialSmsType.MMS_SEND_REQ_HDR -> mmsKind = MmsMessageKind.SEND_REQ
+            SpecialSmsType.MMS_NOTIFICATION_IND -> mmsKind = MmsMessageKind.NOTIFICATION_IND
+            else -> Unit
         }
     }
 
     val isLoopback = selectedType == SpecialSmsType.LAB_LOOPBACK_MMS
+    val isCellBroadcast = selectedType.category == SpecialTransportCategory.CELL_BROADCAST
+    //val showAddressFields = noRestrictions || (!isLoopback && !isCellBroadcast)
     val showAddressFields = noRestrictions || !isLoopback
+    val showCbFields = noRestrictions || isCellBroadcast
     val showTextBody = noRestrictions || (
         selectedType.category == SpecialTransportCategory.SMS_CLASS_PID ||
+            selectedType.category == SpecialTransportCategory.CELL_BROADCAST ||
             selectedType == SpecialSmsType.CONCAT_8BIT ||
             selectedType == SpecialSmsType.CONCAT_16BIT ||
             selectedType == SpecialSmsType.WAP_PUSH_SI ||
@@ -155,7 +177,7 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             selectedType.category == SpecialTransportCategory.SMS_INDICATORS ||
             selectedType == SpecialSmsType.CUSTOM_RAW
         )
-    val showRawHexField = noRestrictions || showRawHex || selectedType == SpecialSmsType.CUSTOM_RAW || isLoopback
+    val showRawHexField = noRestrictions || showRawHex || selectedType == SpecialSmsType.CUSTOM_RAW || isLoopback || isCellBroadcast
 
     val currentRequest = SpecialSmsRequest(
         type = selectedType,
@@ -185,7 +207,10 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
         mmsCancelId = mmsCancelId,
         includeCustomCancelTag = includeCustomCancelTag,
         mmsContentLocation = mmsContentLocation,
-        mmsFrom = mmsFrom
+        mmsFrom = mmsFrom,
+        cbChannelId = cbChannelText.toIntOrNull(),
+        cbSerialNumber = cbSerialHex.toIntOrNull(16) ?: 0x1000,
+        cbGeoScope = cbGeoScopeText.toIntOrNull() ?: 0
     )
 
     val payloadHex = remember(currentRequest) {
@@ -281,7 +306,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
         ) {
             OutlinedButton(onClick = {
                 applyTypeDefaults(SpecialSmsType.MMS_NOTIFICATION_IND)
-                mmsKind = MmsMessageKind.NOTIFICATION_IND
                 mmsTransactionId = "TX-${(1000..9999).random()}"
                 mmsVersionHex = "93"
                 mmsCancelId = ""
@@ -294,7 +318,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             OutlinedButton(onClick = {
                 val preset = currentRequest.asHushSmsPingPreset()
                 applyTypeDefaults(preset.type)
-                mmsKind = preset.mmsKind
                 mmsTransactionId = preset.mmsTransactionId
                 mmsVersionHex = "%02X".format(preset.mmsVersionByte)
                 mmsCancelId = preset.mmsCancelId
@@ -305,6 +328,11 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                 Text("HushSMS Ping")
             }
             OutlinedButton(onClick = {
+                applyTypeDefaults(SpecialSmsType.CBS_WEATHER_ALERT)
+            }) {
+                Text("CBS Weather")
+            }
+            OutlinedButton(onClick = {
                 applyTypeDefaults(SpecialSmsType.LAB_LOOPBACK_MMS)
                 useBinaryApi = false
                 destPortText = ""
@@ -313,14 +341,12 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Unrestricted / Override Controls
         ToggleRow(
             label = "No Restrictions (Show All Fields)",
             checked = noRestrictions,
             onCheckedChange = { noRestrictions = it }
         )
 
-        // Addressing (hidden in pure lab loopback unless unrestricted)
         if (showAddressFields) {
             OutlinedTextField(
                 value = destination,
@@ -351,7 +377,37 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Text Body (only for SMS/SI/Custom/Unrestricted)
+        AnimatedVisibility(visible = showCbFields) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Cell Broadcast Metadata (Lab / RX)", style = MaterialTheme.typography.labelLarge, color = Color(0xFFFFCA28))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cbChannelText,
+                        onValueChange = { cbChannelText = it },
+                        label = { Text("Channel ID") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = cbSerialHex,
+                        onValueChange = { cbSerialHex = it.take(4) },
+                        label = { Text("Serial (hex)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = cbGeoScopeText,
+                        onValueChange = { cbGeoScopeText = it },
+                        label = { Text("GeoScope") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+            }
+        }
+
         if (showTextBody) {
             OutlinedTextField(
                 value = body,
@@ -362,7 +418,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        // Port & UDH (for Indicators, WAP Push, Custom, Unrestricted)
         if (showPortFields) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -391,14 +446,9 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        // MMS Builder (for MMS probes, loopback, unrestricted)
         AnimatedVisibility(visible = showMmsBuilder) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "MMS Header Fields",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color(0xFFFFCA28)
-                )
+                Text("MMS Header Fields", style = MaterialTheme.typography.labelLarge, color = Color(0xFFFFCA28))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -458,14 +508,9 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // WSP Builder (for WAP Push, MMS probes, unrestricted)
         AnimatedVisibility(visible = showWspBuilder) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "WSP Push Wrapper",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color(0xFF00E5FF)
-                )
+                Text("WSP Push Wrapper", style = MaterialTheme.typography.labelLarge, color = Color(0xFF00E5FF))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = wspTidHex,
@@ -486,7 +531,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // 3GPP Header Fields & Delivery Toggles
         AnimatedVisibility(visible = show3gppFlags) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -538,12 +582,8 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Optional Raw Hex Override
         if (!showRawHexField) {
-            OutlinedButton(
-                onClick = { showRawHex = true },
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            OutlinedButton(onClick = { showRawHex = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("Override with Raw Hex Payload")
             }
         } else {
@@ -557,7 +597,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        // Diagnostics (informational only; never blocks dispatch)
         if (diagnostics.isNotEmpty()) {
             Card(
                 modifier = Modifier
@@ -582,7 +621,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Preview
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -612,7 +650,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Dispatch
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 modifier = Modifier.weight(1f),
@@ -623,7 +660,13 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
                 }
             ) {
                 Icon(Icons.Outlined.Send, contentDescription = null)
-                Text("  Dispatch Special SMS")
+                Text(
+                    when {
+                        isLoopback -> "  Inject Loopback MMS"
+                        //isCellBroadcast -> "  Log CBS Fixture"
+                        else -> "  Dispatch Special SMS"
+                    }
+                )
             }
             OutlinedButton(onClick = { copyToClip(context, "Payload Hex", payloadHex) }) {
                 Text("Copy Hex")
@@ -634,7 +677,11 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             Text(
                 lastStatus,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (lastStatus.startsWith("SENT") || lastStatus.startsWith("INJECTED")) {
+                color = if (
+                    lastStatus.startsWith("SENT") ||
+                    lastStatus.startsWith("INJECTED") ||
+                    lastStatus.startsWith("LOGGED")
+                ) {
                     Color(0xFF00E676)
                 } else {
                     Color(0xFFFF5252)
@@ -643,7 +690,6 @@ fun SpecialSmsScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        // History
         if (history.isNotEmpty()) {
             HorizontalDivider()
             Text("Dispatch History (${history.size})", style = MaterialTheme.typography.titleSmall)

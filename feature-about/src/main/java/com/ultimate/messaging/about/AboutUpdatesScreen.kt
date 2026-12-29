@@ -249,7 +249,7 @@ fun AboutUpdatesScreen(
                                 UpdateNotifier.notifyNewUpdate(
                                     context = context,
                                     release = newerRelease,
-                                    showPopup = true,
+                                    showPopup = false,
                                     autoDownloadIfAllowed = true
                                 )
                             } else {

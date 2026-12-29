@@ -52,10 +52,6 @@ object SpecialSmsDispatcher {
         return clean.takeLast(2).toIntOrNull(16) ?: fallback
     }
 
-    /**
-     * Data-driven MMS header encoder. Avoids hardcoded raw blobs by assembling
-     * ordered header fields from the request configuration.
-     */
     fun buildMmsHeaderBytes(req: SpecialSmsRequest): ByteArray {
         val fields = buildList<MmsHeaderField> {
             add(MmsHeaderField.Octet(0x8C, req.mmsKind.code))
@@ -112,6 +108,10 @@ object SpecialSmsDispatcher {
             effectiveReq.type in setOf(
                 SpecialSmsType.HUSHSMS_MMS_PING,
                 SpecialSmsType.MMS_NOTIFICATION_IND,
+                SpecialSmsType.MMS_NOTIFY_RESP_IND,
+                SpecialSmsType.MMS_SEND_CONF,
+                SpecialSmsType.MMS_RETRIEVE_CONF,
+                SpecialSmsType.MMS_ACKNOWLEDGE_IND,
                 SpecialSmsType.MMS_DELIVERY_IND,
                 SpecialSmsType.MMS_READ_ORIG_IND,
                 SpecialSmsType.MMS_SEND_REQ_HDR,
@@ -125,6 +125,10 @@ object SpecialSmsDispatcher {
             effectiveReq.type == SpecialSmsType.WAP_PUSH_SL -> {
                 val href = effectiveReq.mmsContentLocation.ifBlank { "https://example.invalid" }
                 "<sl href=\"$href\"/>".toByteArray(Charsets.UTF_8)
+            }
+            effectiveReq.type == SpecialSmsType.WAP_PUSH_CO -> {
+                val href = effectiveReq.mmsContentLocation.ifBlank { "https://example.invalid" }
+                "<co><invalidate-object uri=\"$href\"/></co>".toByteArray(Charsets.UTF_8)
             }
             else -> effectiveReq.body.toByteArray(Charsets.UTF_8)
         }
@@ -145,7 +149,10 @@ object SpecialSmsDispatcher {
     }
 
     fun buildDiagnostics(req: SpecialSmsRequest): List<String> = buildList {
-        if (req.destination.isBlank() && req.type != SpecialSmsType.LAB_LOOPBACK_MMS) {
+        //if (!req.type.supportsRadioSend) {
+            //add("Cell Broadcast is receive-only on Android; logged/injected locally without radio TX.")
+        //}
+        if (req.destination.isBlank() && req.type != SpecialSmsType.LAB_LOOPBACK_MMS && req.type.supportsRadioSend) {
             add("Destination number is required for radio dispatch.")
         }
         if (req.rawHexPayload.isNotBlank() && hasOddNibbles(req.rawHexPayload)) {
@@ -163,6 +170,9 @@ object SpecialSmsDispatcher {
         if (req.type == SpecialSmsType.SILENT_TYPE_0 && req.requestStatusReport) {
             add("Carrier support for Type 0 (PID 0x40) delivery receipts varies by SMSC.")
         }
+        if (req.type == SpecialSmsType.SILENT_TYPE_0) {
+            add("Public Android SmsManager cannot set TP-PID=0x40; true Type 0 requires root/AT+CMGS or carrier SMSC.")
+        }
     }
 
     fun buildPduPreview(req: SpecialSmsRequest): String {
@@ -179,8 +189,9 @@ object SpecialSmsDispatcher {
         val payloadBytes = buildBinaryPayload(req)
         val smscTag = if (req.smscAddress.isNotBlank()) "SMSC[${req.smscAddress}]" else "SMSC[DEFAULT]"
         val portTag = (req.destPort ?: req.type.defaultPort)?.let { "PORT[$it] | " } ?: ""
+        val cbTag = (req.cbChannelId ?: req.type.defaultCbChannel)?.let { "CB_CH[$it] | " } ?: ""
 
-        return "$smscTag | $portTag" +
+        return "$smscTag | $cbTag$portTag" +
             "FO=${"%02X".format(firstOctet)} | PID=${"%02X".format(req.pid and 0xFF)} | " +
             "DCS=${"%02X".format(req.dcs and 0xFF)} | ${vpPart}LEN=${payloadBytes.size}B | " +
             "DATA=${bytesToHex(payloadBytes).take(96)}"
@@ -228,6 +239,21 @@ object SpecialSmsDispatcher {
             log(requestId, req, "Injected into IncomingCaptureStore (local lab)", preview, payloadHex, warnings, "INJECTED")
             return "INJECTED MMS (${rawMmsHex.length / 2}B)"
         }
+
+        /*if (!req.type.supportsRadioSend) {
+            val ch = req.cbChannelId ?: req.type.defaultCbChannel ?: 0
+            val label = "CBS_CH_$ch"
+            log(
+                requestId = requestId,
+                req = req.copy(destination = req.destination.ifBlank { label }),
+                summary = "Recorded Cell Broadcast fixture (no radio TX)",
+                preview = preview,
+                payloadHex = payloadHex,
+                warnings = warnings,
+                callbackStatus = "LAB_ONLY"
+            )
+            return "LOGGED CBS FIXTURE (CH $ch)"
+        }*/
 
         val dest = req.destination.trim()
         if (dest.isBlank()) return "ERROR: Destination number is required."
@@ -289,23 +315,30 @@ object SpecialSmsDispatcher {
             val useBinary = req.useBinaryDataApi ||
                 req.type.category == SpecialTransportCategory.WAP_PUSH ||
                 req.type.category == SpecialTransportCategory.MMS_PROBES ||
+                req.type == SpecialSmsType.PORT_8BIT_DATA ||
                 req.type == SpecialSmsType.PORT_16BIT_DATA ||
                 req.type == SpecialSmsType.VCARD_PUSH ||
                 req.type == SpecialSmsType.OTA_PROVISIONING
+
+            val effectiveBody = when {
+                req.type == SpecialSmsType.SILENT_TYPE_0 && req.body.isEmpty() -> " "
+                req.body.isEmpty() && !useBinary -> " "
+                else -> req.body
+            }
 
             when {
                 useBinary -> {
                     val port = (req.destPort ?: req.type.defaultPort ?: 2948).toShort()
                     smsManager.sendDataMessage(dest, scAddr, port, payloadBytes, sentIntent, deliveryIntent)
                 }
-                req.isMultipart && req.body.length > 160 -> {
-                    val parts = smsManager.divideMessage(req.body)
+                req.isMultipart && effectiveBody.length > 160 -> {
+                    val parts = smsManager.divideMessage(effectiveBody)
                     val sentList = ArrayList<PendingIntent>(List(parts.size) { sentIntent })
                     val delivList = deliveryIntent?.let { di -> ArrayList<PendingIntent>(List(parts.size) { di }) }
                     smsManager.sendMultipartTextMessage(dest, scAddr, parts, sentList, delivList)
                 }
                 else -> {
-                    smsManager.sendTextMessage(dest, scAddr, req.body, sentIntent, deliveryIntent)
+                    smsManager.sendTextMessage(dest, scAddr, effectiveBody, sentIntent, deliveryIntent)
                 }
             }
 
@@ -314,7 +347,12 @@ object SpecialSmsDispatcher {
                 destination = dest,
                 messageBody = req.body.ifBlank { "${req.type.label} [${payloadBytes.size}B]" }
             )
-            log(requestId, req, "Dispatched via SmsManager", preview, payloadHex, warnings, "SENT_PENDING")
+            val dispatchSummary = if (req.type == SpecialSmsType.SILENT_TYPE_0 && req.body.isEmpty()) {
+                "Dispatched via SmsManager (fallback 1-space body; public API cannot set TP-PID=0x40)"
+            } else {
+                "Dispatched via SmsManager"
+            }
+            log(requestId, req, dispatchSummary, preview, payloadHex, warnings, "SENT_PENDING")
             "SENT OK (${req.type.label})"
         } catch (e: SecurityException) {
             val msg = "PERMISSION DENIED: ${e.message ?: "SEND_SMS required"}"

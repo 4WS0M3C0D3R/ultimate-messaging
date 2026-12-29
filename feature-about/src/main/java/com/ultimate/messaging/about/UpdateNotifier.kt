@@ -22,6 +22,7 @@ object UpdateNotifier {
 
     private val _availableUpdate = MutableStateFlow<ReleaseAssetOption?>(null)
     val availableUpdate: StateFlow<ReleaseAssetOption?> = _availableUpdate.asStateFlow()
+    private var dismissedTagThisSession: String? = null
 
     private fun installedVersionName(context: Context): String = try {
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -42,11 +43,13 @@ object UpdateNotifier {
         if (_availableUpdate.value == null) {
             val currentVersion = installedVersionName(context).takeIf { it.isNotBlank() }
             val pending = AutoUpdatePrefs.getPendingUpdate(context, currentVersion) ?: return
+            if (pending.tagName == dismissedTagThisSession) return
             _availableUpdate.value = pending
         }
     }
 
     fun dismissPopup(context: Context, clearPending: Boolean = false) {
+        dismissedTagThisSession = _availableUpdate.value?.tagName ?: dismissedTagThisSession
         _availableUpdate.value = null
         if (clearPending) {
             AutoUpdatePrefs.setPendingUpdate(context, null)

@@ -5,6 +5,7 @@ enum class SpecialTransportCategory(val label: String) {
     SMS_INDICATORS("MWI / UDH / Ports"),
     WAP_PUSH("WAP Push / WSP"),
     MMS_PROBES("MMS / MMSC Probes"),
+    CELL_BROADCAST("Cell Broadcast (RX / Lab Only)"),
     LAB_SYNTHETIC("Lab / Synthetic")
 }
 
@@ -15,6 +16,8 @@ enum class SpecialSmsType(
     val defaultDcs: Int,
     val defaultPort: Int?,
     val isSyntheticProbe: Boolean = false,
+    val supportsRadioSend: Boolean = true,
+    val defaultCbChannel: Int? = null,
     val description: String
 ) {
     // SMS Classes & PIDs (3GPP TS 23.040)
@@ -37,10 +40,13 @@ enum class SpecialSmsType(
     // Indicators, UDH & Ports
     MWI_SET("MWI Set (Voicemail)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC0, null, description = "Sets Message Waiting Indicator (discard body)."),
     MWI_CLEAR("MWI Clear", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC8, null, description = "Clears Message Waiting Indicator."),
+    MWI_STORE_SET("MWI Set (Store)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xD0, null, description = "Sets Voicemail MWI and requests message storage."),
     MWI_FAX_SET("MWI Fax Set", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC1, null, description = "Sets Fax waiting indicator."),
     MWI_EMAIL_SET("MWI Email Set", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC2, null, description = "Sets Email waiting indicator."),
+    MWI_OTHER_SET("MWI Other Set", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0xC3, null, description = "Sets Other/multimedia MWI indicator."),
     CONCAT_8BIT("Concatenated (8-bit UDH)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x00, null, description = "Multipart 8-bit ref UDH (IEI 0x00)."),
     CONCAT_16BIT("Concatenated (16-bit UDH)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x00, null, description = "Multipart 16-bit ref UDH (IEI 0x08)."),
+    PORT_8BIT_DATA("Binary Data (8-bit Port)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 2948, description = "8-bit binary payload with 8-bit port UDH (IEI 0x04)."),
     PORT_16BIT_DATA("Binary Data (16-bit Port)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 2948, description = "8-bit binary payload sent to a destination port."),
     VCARD_PUSH("vCard / vCal (Port 9204)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 9204, description = "WSP connectionless push port for PIM objects."),
     OTA_PROVISIONING("OTA Provisioning (2948)", SpecialTransportCategory.SMS_INDICATORS, 0x00, 0x04, 2948, description = "OMA Client Provisioning / WAP Push port."),
@@ -49,11 +55,16 @@ enum class SpecialSmsType(
     WAP_PUSH("WAP Push (Port 2948)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, description = "Connectionless WAP Push over SMS (port 2948)."),
     WAP_PUSH_SI("WAP Push Service Ind", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, description = "WSP Push wrapper + Service Indication (SI) XML/WBXML probe."),
     WAP_PUSH_SL("WAP Push Service Load", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, description = "WSP Push wrapper + Service Loading (SL) probe."),
+    WAP_PUSH_CO("WAP Push Cache Op", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 2948, description = "WSP Push cache operation probe."),
     WSP_CONN_ORIENTED("WSP Push (Port 9200)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 9200, description = "WAP WSP port 9200 binary probe."),
     WSP_SECURE("WSP Secure (Port 9203)", SpecialTransportCategory.WAP_PUSH, 0x00, 0x04, 9203, description = "WAP WTLS/secure push port 9203 binary probe."),
 
     // MMS & MMSC Probes
     MMS_NOTIFICATION_IND("MMS M-Notification.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS notification header (0x8C 0x82) framing probe."),
+    MMS_NOTIFY_RESP_IND("MMS M-NotifyResp.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS notification response header (0x8C 0x83) framing probe."),
+    MMS_SEND_CONF("MMS M-Send.conf", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS send confirmation header (0x8C 0x81) framing probe."),
+    MMS_RETRIEVE_CONF("MMS M-Retrieve.conf", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS retrieve confirmation header (0x8C 0x84) framing probe."),
+    MMS_ACKNOWLEDGE_IND("MMS M-Acknowledge.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS acknowledge indication header (0x8C 0x85) framing probe."),
     MMS_DELIVERY_IND("MMS M-Delivery.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS delivery indication (0x8C 0x86) framing probe."),
     MMS_READ_ORIG_IND("MMS M-Read-Orig.ind", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS read report indication (0x8C 0x88) framing probe."),
     MMS_SEND_REQ_HDR("MMS M-Send.req Header", SpecialTransportCategory.MMS_PROBES, 0x00, 0x04, 2948, description = "MMS send request header (0x8C 0x80) framing probe."),
@@ -65,6 +76,52 @@ enum class SpecialSmsType(
         2948,
         isSyntheticProbe = true,
         description = "Parameterized MMS-like ping fixture (non-standard 0x96 / 0xBE tags)."
+    ),
+
+    // Cell Broadcast / Weather & Alert Fixtures (Receive / Lab Only)
+    CBS_WEATHER_ALERT(
+        "CBS Weather / Info (Ch 50)",
+        SpecialTransportCategory.CELL_BROADCAST,
+        0x00,
+        0x00,
+        null,
+        isSyntheticProbe = true,
+        supportsRadioSend = true,
+        defaultCbChannel = 50,
+        description = "Cell Broadcast weather/info channel fixture; cannot be sent via SmsManager."
+    ),
+    CBS_AREA_INFO(
+        "CBS Area / Location Info",
+        SpecialTransportCategory.CELL_BROADCAST,
+        0x00,
+        0x00,
+        null,
+        isSyntheticProbe = true,
+        supportsRadioSend = true,
+        defaultCbChannel = 919,
+        description = "Cell Broadcast area/cell ID fixture; receive-only on Android."
+    ),
+    CBS_ETWS_WARNING(
+        "CBS ETWS Earthquake/Tsunami",
+        SpecialTransportCategory.CELL_BROADCAST,
+        0x00,
+        0x00,
+        null,
+        isSyntheticProbe = true,
+        supportsRadioSend = true,
+        defaultCbChannel = 4352,
+        description = "ETWS warning fixture (channels 0x1100+); cannot be transmitted from handset."
+    ),
+    CBS_CMAS_WEA_ALERT(
+        "CBS CMAS / WEA Public Alert",
+        SpecialTransportCategory.CELL_BROADCAST,
+        0x00,
+        0x00,
+        null,
+        isSyntheticProbe = true,
+        supportsRadioSend = true,
+        defaultCbChannel = 4370,
+        description = "CMAS/WEA presidential/extreme/AMBER alert fixture; receive-only on Android."
     ),
 
     // Lab / Synthetic & Custom
@@ -89,10 +146,14 @@ enum class ValidityPeriodPreset(val label: String, val vpByte: Int) {
 }
 
 enum class MmsMessageKind(val code: Int, val label: String, val isStandard: Boolean) {
+    SEND_REQ(0x80, "M-Send.req (0x80)", true),
+    SEND_CONF(0x81, "M-Send.conf (0x81)", true),
     NOTIFICATION_IND(0x82, "M-Notification.ind (0x82)", true),
+    NOTIFY_RESP_IND(0x83, "M-NotifyResp.ind (0x83)", true),
+    RETRIEVE_CONF(0x84, "M-Retrieve.conf (0x84)", true),
+    ACKNOWLEDGE_IND(0x85, "M-Acknowledge.ind (0x85)", true),
     DELIVERY_IND(0x86, "M-Delivery.ind (0x86)", true),
     READ_ORIG_IND(0x88, "M-Read-Orig.ind (0x88)", true),
-    SEND_REQ(0x80, "M-Send.req (0x80)", true),
     PING_SYNTHETIC(0x96, "HushSMS Ping (0x96, non-standard)", false)
 }
 
@@ -133,6 +194,10 @@ data class SpecialSmsRequest(
     val includeCustomCancelTag: Boolean = false,
     val mmsContentLocation: String = "",
     val mmsFrom: String = "",
+    // Cell Broadcast lab metadata
+    val cbChannelId: Int? = null,
+    val cbSerialNumber: Int = 0x1000,
+    val cbGeoScope: Int = 0,
     val dispatchResult: String = ""
 ) {
     fun asHushSmsPingPreset(): SpecialSmsRequest = copy(

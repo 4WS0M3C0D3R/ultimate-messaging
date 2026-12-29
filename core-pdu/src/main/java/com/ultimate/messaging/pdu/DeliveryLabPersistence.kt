@@ -29,6 +29,12 @@ object DeliveryLabPersistence {
         loadAll(ctx)
     }
 
+    fun ensureContext(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
+    }
+
     fun saveReports(list: List<DeliveryReportRecord>) {
         val snapshot = list.toList()
         ioScope.launch {

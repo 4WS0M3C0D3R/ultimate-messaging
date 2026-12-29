@@ -88,7 +88,11 @@ object DeliveryReportStore {
                 Telephony.Sms.STATUS_FAILED -> 0x40
                 else -> providerStatus
             }
-            val badge = "PROV:0x%02X".format(mappedCode and 0xFF)
+            val badge = if (mappedCode == 0x00) {
+                "ACK_NO_PDU"
+            } else {
+                "PROV:0x%02X".format(mappedCode and 0xFF)
+            }
             val current = _reports.value.toMutableList()
             val idx = current.indexOfFirst { samePhone(it.destination, destination) && it.rawPduHex == null }
             val record = DeliveryReportRecord(

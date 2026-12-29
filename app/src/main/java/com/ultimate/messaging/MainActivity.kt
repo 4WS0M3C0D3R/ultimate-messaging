@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,7 +126,7 @@ class MainActivity : AppCompatActivity() {
             }
             var palette by remember { mutableStateOf(ThemePalette.CYBER_AMOLED) }
             var lockRequired by remember { mutableStateOf(SecurityManager.isLockRequired(context)) }
-            var isUnlocked by remember { mutableStateOf(!lockRequired) }
+            var isUnlocked by rememberSaveable { mutableStateOf(!lockRequired) }
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -136,8 +137,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         Lifecycle.Event.ON_STOP -> {
                             lockRequired = SecurityManager.isLockRequired(context)
-                            if (lockRequired) isUnlocked = false
+                            if (lockRequired && !isChangingConfigurations) isUnlocked = false
                         }
+
                         else -> Unit
                     }
                 }
