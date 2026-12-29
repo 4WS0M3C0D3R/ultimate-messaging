@@ -394,6 +394,7 @@ private fun PduBreakoutRows(
         } else null
 
         val smscExpanded = expandedSmscRows[rowKey] == true
+        val smscDisplayDecoded = smscDecoded?.decodedAddress?.takeIf { it.isNotBlank() } ?: row.decodedValue
 
         Row(
             modifier = Modifier
@@ -425,7 +426,7 @@ private fun PduBreakoutRows(
             )
             Text(
                 if (isSmscField && smscDecoded != null) {
-                    "${row.decodedValue} ${if (smscExpanded) "▲" else "▼"}"
+                    "$smscDisplayDecoded ${if (smscExpanded) "▲" else "▼"}"
                 } else {
                     row.decodedValue
                 },
@@ -444,7 +445,8 @@ private fun PduBreakoutRows(
             CopyStatusIcon(
                 copied = copiedKeys["$rowKey:all"] == true,
                 desc = "Copy row",
-                onClick = { onCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t${row.decodedValue}") },
+                onClick = { val exportDecoded = if (isSmscField) smscDisplayDecoded else row.decodedValue
+                    onCopy("$rowKey:all", "Row", "${row.field}\t${row.pduSlice}\t$exportDecoded") },
                 modifier = Modifier.weight(0.14f)
             )
         }
@@ -505,7 +507,12 @@ private fun formatSrTsv(entry: DeliveryReportRecord): String {
             if (entry.messageBody.isNotBlank()) appendLine("SENT_TEXT\tUTF8:$sentHex\t${entry.messageBody}")
             r.sections.forEach { sec ->
                 val slice = r.rawSlices[sec.label] ?: PduFieldCatalog.sliceFor(sec.label, r.rawHex)
-                appendLine("${sec.label}\t$slice\t${sec.value}")
+                val decodedVal = if (sec.label.contains("SMSC", ignoreCase = true) || sec.label == "SCA") {
+                    bestSmscDecode(slice, sec.value)?.decodedAddress?.ifBlank { sec.value } ?: sec.value
+                } else {
+                    sec.value
+                }
+                appendLine("${sec.label}\t$slice\t$decodedVal")
             }
             append("RAW_PDU\t${r.rawHex}")
         }
@@ -523,7 +530,12 @@ private fun formatSrJson(entry: DeliveryReportRecord): String {
         val r = StatusReportDecoder.decodeHex(hex)
         val fieldsJson = r.sections.joinToString(prefix = "[", postfix = "]") { sec ->
             val slice = r.rawSlices[sec.label] ?: PduFieldCatalog.sliceFor(sec.label, r.rawHex)
-            "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(sec.value)}}"
+            val decodedVal = if (sec.label.contains("SMSC", ignoreCase = true) || sec.label == "SCA") {
+                bestSmscDecode(slice, sec.value)?.decodedAddress?.ifBlank { sec.value } ?: sec.value
+            } else {
+                sec.value
+            }
+            "{\"field\":${escapeJson(sec.label)},\"slice\":${escapeJson(slice)},\"value\":${escapeJson(decodedVal)}}"
         }
         "{\"kind\":\"STATUS_REPORT\",\"id\":${entry.id},\"timestampMs\":${entry.timestampMs},\"to\":${escapeJson(entry.destination)},\"sentText\":${escapeJson(entry.messageBody)},\"sentTextPduHex\":${escapeJson(sentHex)},\"charCount\":${telemetry.charCount},\"encodingHint\":${escapeJson(telemetry.encodingHint)},\"segmentEstimate\":${telemetry.segmentEstimate},\"pduBytes\":${r.rawHex.length / 2},\"status\":${escapeJson(r.statusLabel)},\"msgRef\":${r.messageRef},\"rawPdu\":${escapeJson(r.rawHex)},\"fields\":$fieldsJson}"
     } else {
