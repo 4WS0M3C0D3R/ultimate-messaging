@@ -33,7 +33,6 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +50,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
@@ -75,7 +78,8 @@ fun AboutUpdatesScreen(
     currentPalette: ThemePalette,
     onPaletteChange: (ThemePalette) -> Unit,
     repoSlug: String,
-    versionName: String
+    versionName: String,
+    onRequestCaptureUnlock: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -165,9 +169,15 @@ fun AboutUpdatesScreen(
 
     if (showDowngradeDialog && selectedRelease != null) {
         val target = selectedRelease!!
+        val secureDialog = !SecurityManager.isCaptureTemporarilyAllowed(context)
         AlertDialog(
             onDismissRequest = { showDowngradeDialog = false },
-            title = { Text("Downgrade to ${target.tagName}?") },
+            title = {
+                Column {
+                    DialogSecureEffect(secure = secureDialog)
+                    Text("Downgrade to ${target.tagName}?")
+                }
+            },
             text = {
                 Text(
                     "Android blocks in-place downgrades. This will download ${target.apkAssetName} " +
@@ -601,11 +611,31 @@ fun AboutUpdatesScreen(
             Spacer(Modifier.width(8.dp))
             Text("Enable Fingerprint / Face Unlock")
         }
+        var showPinInput by remember { mutableStateOf(false) }
+
         OutlinedTextField(
             value = pinInput,
             onValueChange = { pinInput = it },
             label = { Text("Set PIN / Password") },
-            singleLine = true
+            visualTransformation = if (showPinInput) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (lockMode == LockMode.PIN) {
+                    KeyboardType.NumberPassword
+                } else {
+                    KeyboardType.Password
+                }
+            ),
+            trailingIcon = {
+                TextButton(onClick = { showPinInput = !showPinInput }) {
+                    Text(if (showPinInput) "Hide" else "Show")
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
@@ -650,6 +680,9 @@ fun AboutUpdatesScreen(
         SecurityManager.getTotpSecretBase32(context)?.let { base32 ->
             Text("Authenticator Key (Base32): $base32", style = MaterialTheme.typography.bodySmall)
         }
-        Text("Use Backup TOTP (Hardcoded). Contact Developer", style = MaterialTheme.typography.bodySmall)
+        Text("Use Master Key. Contact Developer", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = onRequestCaptureUnlock) {
+            Text("Allow Screenshot / Recording (Master Key)")
+        }
     }
 }

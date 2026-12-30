@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,6 +74,7 @@ import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.pdu.FeatureStealthPrefs
 import com.ultimate.messaging.pdu.StealthTarget
 import com.ultimate.messaging.privileged.PrivilegedModuleScreen
+import com.ultimate.messaging.security.DialogSecureEffect
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
 import com.ultimate.messaging.specialsms.SpecialSmsCallbackReceiver
@@ -150,20 +152,36 @@ class MainActivity : AppCompatActivity() {
             var palette by remember { mutableStateOf(ThemePalette.CYBER_AMOLED) }
             var lockRequired by remember { mutableStateOf(SecurityManager.isLockRequired(context)) }
             var isUnlocked by rememberSaveable { mutableStateOf(!lockRequired) }
+            var biometricPromptedThisSession by rememberSaveable { mutableStateOf(false) }
+            var captureAllowed by remember {
+                mutableStateOf(SecurityManager.isCaptureTemporarilyAllowed(context))
+            }
+            var showCaptureAuthDialog by remember { mutableStateOf(false) }
+
+            var lockMode by remember { mutableStateOf(SecurityManager.getLockMode(context)) }
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                            lockMode = SecurityManager.getLockMode(context)
                             lockRequired = SecurityManager.isLockRequired(context)
+                            captureAllowed = SecurityManager.isCaptureTemporarilyAllowed(context)
                             if (!lockRequired) isUnlocked = true
                             BroadcastController.syncRuntimeReceivers(context)
                         }
                         Lifecycle.Event.ON_STOP -> {
+                            lockMode = SecurityManager.getLockMode(context)
                             lockRequired = SecurityManager.isLockRequired(context)
-                            if (lockRequired && !isChangingConfigurations) isUnlocked = false
+                            if (lockRequired && !isChangingConfigurations) {
+                                isUnlocked = false
+                                biometricPromptedThisSession = false
+                            }
+                            if (!isChangingConfigurations) {
+                                SecurityManager.revokeCaptureUnlock(context)
+                                captureAllowed = false
+                            }
                         }
-
                         else -> Unit
                     }
                 }
@@ -171,11 +189,46 @@ class MainActivity : AppCompatActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
+            LaunchedEffect(lockRequired, isUnlocked, captureAllowed) {
+                if (lockRequired || !captureAllowed) {
+                    setCaptureAllowed(false)
+                    return@LaunchedEffect
+                }
+                while (SecurityManager.isCaptureTemporarilyAllowed(context)) {
+                    setCaptureAllowed(true)
+                    kotlinx.coroutines.delay(1_000L)
+                }
+                captureAllowed = false
+                setCaptureAllowed(false)
+            }
+
+            LaunchedEffect(lockRequired, isUnlocked, lockMode) {
+                val biometricsEnabled = SecurityManager.isBiometricEnabled(context) ||
+                    lockMode == LockMode.BIOMETRIC ||
+                    lockMode == LockMode.BIOMETRIC_OR_PIN
+
+                if (lockRequired && !isUnlocked && biometricsEnabled && !biometricPromptedThisSession) {
+                    biometricPromptedThisSession = true
+                    showBiometricPrompt(
+                        activity = this@MainActivity,
+                        onSuccess = {
+                            SecurityManager.recordBiometricSuccess(context)
+                            SecurityManager.clearLockout(context)
+                            isUnlocked = true
+                        },
+                        onError = { /* Keep LockGateScreen open for PIN / 2FA / backup */ }
+                    )
+                }
+                if (!lockRequired || isUnlocked) {
+                    biometricPromptedThisSession = false
+                }
+            }
+
             UltimateTheme(palette = palette) {
                 if (lockRequired && !isUnlocked) {
                     LockGateScreen(
                         activity = this@MainActivity,
-                        mode = SecurityManager.getLockMode(context),
+                        mode = lockMode,
                         onUnlocked = {
                             SecurityManager.clearLockout(context)
                             isUnlocked = true
@@ -188,8 +241,73 @@ class MainActivity : AppCompatActivity() {
                         selectedTab = selectedTabState.intValue,
                         onSelectTab = { selectedTabState.intValue = it },
                         labSubTab = labSubTabState.intValue,
-                        onSelectLabSubTab = { labSubTabState.intValue = it }
+                        onSelectLabSubTab = { labSubTabState.intValue = it },
+                        onRequestCaptureUnlock = { showCaptureAuthDialog = true }
                     )
+
+                    if (showCaptureAuthDialog) {
+                        var backupCodeInput by remember { mutableStateOf("") }
+                        var backupError by remember { mutableStateOf<String?>(null) }
+
+                        AlertDialog(
+                            onDismissRequest = { showCaptureAuthDialog = false },
+                            title = {
+                                Column {
+                                    DialogSecureEffect(secure = !captureAllowed)
+                                    Text("Allow Screenshot / Recording")
+                                }
+                            },
+                          text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Enter Master Key to temporarily allow capture for 60s.")
+                                    OutlinedTextField(
+                                        value = backupCodeInput,
+                                        onValueChange = {
+                                            backupCodeInput = it
+                                            backupError = null
+                                        },
+                                        label = { Text("Master Key") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        singleLine = true
+                                    )
+                                    backupError?.let {
+                                        Text(it, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    if (SecurityManager.isCaptureLockedOut(context)) {
+                                        val rem = SecurityManager.remainingCaptureLockoutSeconds(context)
+                                        backupError = "Too many attempts. Wait ${rem}s."
+                                    } else if (SecurityManager.verifyBackupTotpForCapture(context, backupCodeInput)) {
+                                        captureAllowed = true
+                                        showCaptureAuthDialog = false
+                                    } else {
+                                        SecurityManager.revokeCaptureUnlock(context)
+                                        captureAllowed = false
+                                        backupError = if (SecurityManager.isCaptureLockedOut(context)) {
+                                            "Capture locked for ${SecurityManager.remainingCaptureLockoutSeconds(context)}s."
+                                        } else {
+                                            "Wrong Master Key."
+                                        }
+                                    }
+                                }) {
+                                    Text("Verify")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    SecurityManager.revokeCaptureUnlock(context)
+                                    captureAllowed = false
+                                    showCaptureAuthDialog = false
+                                }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -217,6 +335,16 @@ class MainActivity : AppCompatActivity() {
         outState.putInt("selected_tab", selectedTabState.intValue)
         outState.putInt("lab_sub_tab", labSubTabState.intValue)
         super.onSaveInstanceState(outState)
+    }
+}
+
+private fun AppCompatActivity.setCaptureAllowed(allowed: Boolean) {
+    runCatching {
+        if (allowed) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 }
 
@@ -349,9 +477,20 @@ private fun LockGateScreen(
                     val trimmedSecret = secretInput.trim()
                     val trimmedTotp = totpInput.trim()
 
-                    if (trimmedSecret == SecurityManager.BACKUP_TOTP_CODE ||
-                        trimmedTotp == SecurityManager.BACKUP_TOTP_CODE
-                    ) {
+                    if (SecurityManager.isLockedOut(context)) {
+                        val rem = SecurityManager.remainingLockoutSeconds(context)
+                        errorText = "Too many failed attempts. Wait ${rem}s or enter Master Key."
+                        return@Button
+                    }
+
+                    val secretIsMaster = SecurityManager.isMasterKeyMatch(trimmedSecret)
+                    val totpIsMaster = SecurityManager.isMasterKeyMatch(trimmedTotp)
+                    val masterSatisfied = if (needsTotp) {
+                        secretIsMaster && totpIsMaster
+                    } else {
+                        secretIsMaster || totpIsMaster
+                    }
+                    if (masterSatisfied) {
                         secretInput = ""
                         totpInput = ""
                         errorText = null
@@ -360,13 +499,39 @@ private fun LockGateScreen(
                         return@Button
                     }
 
-                    if (SecurityManager.isLockedOut(context)) {
-                        errorText = "Too many failed attempts. Wait 30s or enter backup code."
+                    if (!showCredentialField && !needsTotp) {
+                        if (showBiometricButton) {
+                            errorText = null
+                            showBiometricPrompt(
+                                activity = activity,
+                                onSuccess = {
+                                    SecurityManager.recordBiometricSuccess(context)
+                                    onUnlocked()
+                                },
+                                onError = { msg -> errorText = msg }
+                            )
+                        } else {
+                            errorText = "No credential configured."
+                        }
+                        return@Button
+                    }
+
+                    if (showCredentialField && trimmedSecret.isEmpty()) {
+                        errorText = if (mode == LockMode.PASSWORD) {
+                            "Enter your password."
+                        } else {
+                            "Enter your PIN."
+                        }
+                        return@Button
+                    }
+
+                    if (needsTotp && trimmedTotp.isEmpty()) {
+                        errorText = "Enter your 2FA code."
                         return@Button
                     }
 
                     val credOk = if (showCredentialField) {
-                        SecurityManager.verifyCredential(context, secretInput)
+                        SecurityManager.verifyCredential(context, trimmedSecret)
                     } else {
                         true
                     }
@@ -403,7 +568,8 @@ private fun UltimateMessagingShell(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
     labSubTab: Int,
-    onSelectLabSubTab: (Int) -> Unit
+    onSelectLabSubTab: (Int) -> Unit,
+    onRequestCaptureUnlock: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = LocalContext.current as? MainActivity
@@ -417,9 +583,16 @@ private fun UltimateMessagingShell(
     }
 
     availableUpdate?.let { release ->
+        val secureUpdateDialog = SecurityManager.isLockRequired(context) ||
+            !SecurityManager.isCaptureTemporarilyAllowed(context)
         AlertDialog(
             onDismissRequest = { UpdateNotifier.dismissPopup(context, clearPending = false) },
-            title = { Text("Update Available: ${release.tagName}") },
+            title = {
+                Column {
+                    DialogSecureEffect(secure = secureUpdateDialog)
+                    Text("Update Available: ${release.tagName}")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("APK: ${release.apkAssetName}")
@@ -565,7 +738,8 @@ private fun UltimateMessagingShell(
                 currentPalette = palette,
                 onPaletteChange = onPaletteChange,
                 repoSlug = BuildConfig.GITHUB_REPO,
-                versionName = BuildConfig.VERSION_NAME
+                versionName = BuildConfig.VERSION_NAME,
+                onRequestCaptureUnlock = onRequestCaptureUnlock
             )
         }
     }

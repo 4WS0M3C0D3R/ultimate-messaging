@@ -30,11 +30,93 @@ object SecurityManager {
     private const val KEY_LOCKOUT_UNTIL_ELAPSED = "lockout_until_elapsed"
     private const val KEY_LOCKOUT_UNTIL_RTC = "lockout_until_rtc"
     private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
-    private const val MAX_ATTEMPTS = 5
+    private const val KEY_CAPTURE_FAILED_ATTEMPTS = "capture_failed_attempts"
+    private const val KEY_CAPTURE_LOCKOUT_UNTIL_ELAPSED = "capture_lockout_until_elapsed"
+    private const val MAX_ATTEMPTS = 3
     private const val LOCKOUT_MS = 30_000L
+    private const val KEY_CAPTURE_UNLOCK_UNTIL = "capture_unlock_until_elapsed"
+    private const val CAPTURE_UNLOCK_WINDOW_MS = 60_000L
 
     // Hardcoded emergency/backup TOTP code requested for recovery
-    const val BACKUP_TOTP_CODE = "852119"
+    const val BACKUP_TOTP_CODE = "M@st3r2026"
+    fun isCaptureTemporarilyAllowed(context: Context): Boolean {
+        val until = prefs(context).getLong(KEY_CAPTURE_UNLOCK_UNTIL, 0L)
+        return SystemClock.elapsedRealtime() < until
+    }
+
+    fun isCaptureLockedOut(context: Context): Boolean {
+        val untilElapsed = prefs(context).getLong(KEY_CAPTURE_LOCKOUT_UNTIL_ELAPSED, 0L)
+        return untilElapsed > SystemClock.elapsedRealtime()
+    }
+
+    fun clearCaptureLockout(context: Context) {
+        prefs(context).edit()
+            .putInt(KEY_CAPTURE_FAILED_ATTEMPTS, 0)
+            .putLong(KEY_CAPTURE_LOCKOUT_UNTIL_ELAPSED, 0L)
+            .commit()
+    }
+
+    fun remainingCaptureLockoutSeconds(context: Context): Long {
+        val untilElapsed = prefs(context).getLong(KEY_CAPTURE_LOCKOUT_UNTIL_ELAPSED, 0L)
+        val remainingMs = (untilElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        return (remainingMs + 999L) / 1_000L
+    }
+
+    fun verifyBackupTotpForCapture(context: Context, code: String): Boolean {
+        if (isCaptureLockedOut(context)) return false
+        val trimmed = code.trim()
+        val a = trimmed.toByteArray(Charsets.UTF_8)
+        val b = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
+        val ok = a.size == b.size && MessageDigest.isEqual(a, b)
+        if (ok) {
+            prefs(context).edit()
+                .putLong(
+                    KEY_CAPTURE_UNLOCK_UNTIL,
+                    SystemClock.elapsedRealtime() + CAPTURE_UNLOCK_WINDOW_MS
+                )
+                .commit()
+            clearCaptureLockout(context)
+        } else {
+            recordCaptureFailedAttempt(context)
+        }
+        return ok
+    }
+
+    private fun recordCaptureFailedAttempt(context: Context) {
+        val p = prefs(context)
+        val fails = p.getInt(KEY_CAPTURE_FAILED_ATTEMPTS, 0) + 1
+        val editor = p.edit().putInt(KEY_CAPTURE_FAILED_ATTEMPTS, fails)
+        if (fails >= MAX_ATTEMPTS) {
+            editor.putLong(
+                KEY_CAPTURE_LOCKOUT_UNTIL_ELAPSED,
+                SystemClock.elapsedRealtime() + LOCKOUT_MS
+            )
+            editor.putInt(KEY_CAPTURE_FAILED_ATTEMPTS, 0)
+        }
+        editor.commit()
+    }
+
+    fun revokeCaptureUnlock(context: Context) {
+        prefs(context).edit().putLong(KEY_CAPTURE_UNLOCK_UNTIL, 0L).commit()
+    }
+
+    fun isMasterKeyMatch(input: String): Boolean {
+        val a = input.trim().toByteArray(Charsets.UTF_8)
+        val b = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
+        return a.isNotEmpty() && a.size == b.size && MessageDigest.isEqual(a, b)
+    }
+
+    private fun recordFailedAttempt(context: Context) {
+        val p = prefs(context)
+        val fails = p.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+        val editor = p.edit().putInt(KEY_FAILED_ATTEMPTS, fails)
+        if (fails >= MAX_ATTEMPTS) {
+            editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, SystemClock.elapsedRealtime() + LOCKOUT_MS)
+            editor.putLong(KEY_LOCKOUT_UNTIL_RTC, SystemClock.currentTimeMillis() + LOCKOUT_MS)
+            editor.putInt(KEY_FAILED_ATTEMPTS, 0)
+        }
+        editor.commit()
+    }
 
     private const val BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
@@ -87,8 +169,10 @@ object SecurityManager {
         val untilElapsed = p.getLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
         val untilRtc = p.getLong(KEY_LOCKOUT_UNTIL_RTC, 0L)
         val nowElapsed = SystemClock.elapsedRealtime()
-        val nowRtc = System.currentTimeMillis()
-        return (untilElapsed > nowElapsed) || (untilRtc > nowRtc)
+        if (untilElapsed <= 0L && untilRtc <= 0L) return false
+        val active = untilElapsed > nowElapsed
+        if (!active && untilRtc > 0L) clearLockout(context)
+        return active
     }
 
     fun clearLockout(context: Context) {
@@ -97,6 +181,12 @@ object SecurityManager {
             .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
             .putLong(KEY_LOCKOUT_UNTIL_RTC, 0L)
             .commit()
+    }
+
+    fun remainingLockoutSeconds(context: Context): Long {
+        val untilElapsed = prefs(context).getLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
+        val remainingMs = (untilElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        return (remainingMs + 999L) / 1_000L
     }
 
     fun verifyCredential(context: Context, input: String): Boolean {
@@ -110,14 +200,7 @@ object SecurityManager {
         if (ok) {
             clearLockout(context)
         } else {
-            val fails = p.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
-            val editor = p.edit().putInt(KEY_FAILED_ATTEMPTS, fails)
-            if (fails >= MAX_ATTEMPTS) {
-                editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, SystemClock.elapsedRealtime() + LOCKOUT_MS)
-                editor.putLong(KEY_LOCKOUT_UNTIL_RTC, System.currentTimeMillis() + LOCKOUT_MS)
-                editor.putInt(KEY_FAILED_ATTEMPTS, 0)
-            }
-            editor.commit()
+            recordFailedAttempt(context)
         }
         return ok
     }
@@ -180,7 +263,10 @@ object SecurityManager {
         if (trimmed.isEmpty()) return false
 
         val secretHex = getTotpSecret(context)
-        val isBackup = trimmed == BACKUP_TOTP_CODE
+        val inputBytes = trimmed.toByteArray(Charsets.UTF_8)
+        val backupBytes = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
+        val isBackup = inputBytes.size == backupBytes.size &&
+            MessageDigest.isEqual(inputBytes, backupBytes)
         val isTimeTotp = secretHex != null && run {
             val step = (System.currentTimeMillis() / 1000L) / 30L
             val key = secretHex.hexToBytes()
@@ -193,15 +279,7 @@ object SecurityManager {
         if (ok) {
             clearLockout(context)
         } else {
-            val p = prefs(context)
-            val fails = p.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
-            val editor = p.edit().putInt(KEY_FAILED_ATTEMPTS, fails)
-            if (fails >= MAX_ATTEMPTS) {
-                editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, SystemClock.elapsedRealtime() + LOCKOUT_MS)
-                editor.putLong(KEY_LOCKOUT_UNTIL_RTC, System.currentTimeMillis() + LOCKOUT_MS)
-                editor.putInt(KEY_FAILED_ATTEMPTS, 0)
-            }
-            editor.commit()
+            recordFailedAttempt(context)
         }
         return ok
     }
@@ -256,4 +334,29 @@ object SecurityManager {
 
     private fun String.hexToBytes(): ByteArray =
         chunked(2).filter { it.length == 2 }.map { it.toInt(16).toByte() }.toByteArray()
+}
+
+@androidx.compose.runtime.Composable
+fun DialogSecureEffect(secure: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view, secure) {
+        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        val prevFlags = window?.attributes?.flags
+        if (window != null) {
+            if (secure) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        onDispose {
+            if (window != null && prevFlags != null) {
+                if (prevFlags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+        }
+    }
 }
