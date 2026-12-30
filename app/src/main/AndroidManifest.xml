@@ -71,6 +71,14 @@
         </receiver>
 
         <receiver
+            android:name=".privileged.WirelessAdbPairingReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.ultimate.messaging.privileged.action.ADB_PAIR_REPLY" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name="com.ultimate.messaging.messages.DataSmsDeliverReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_SMS">

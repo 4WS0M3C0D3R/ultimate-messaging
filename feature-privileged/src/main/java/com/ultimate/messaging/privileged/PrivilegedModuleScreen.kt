@@ -1,6 +1,7 @@
 package com.ultimate.messaging.privileged
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -43,6 +46,9 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     var connectPortText by remember { mutableStateOf(initialCfg.connectPort.toString()) }
     var pairingPortText by remember { mutableStateOf(initialCfg.pairingPort.toString()) }
     var pairingCode by remember { mutableStateOf("") }
+    var keepPairedNotification by remember {
+        mutableStateOf(WirelessAdbPairingNotifier.isKeepPairedNotificationEnabled(context))
+    }
     var snapshot by remember { mutableStateOf<PrivilegeSnapshot?>(null) }
     var statusText by remember { mutableStateOf("Wireless ADB: Probing... • Root: Not checked") }
     var busy by remember { mutableStateOf(false) }
@@ -97,6 +103,22 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         onDispose { discovery.stop() }
     }
 
+    LaunchedEffect(host, pairingPortText, connectPortText) {
+        val pPort = pairingPortText.toIntOrNull()
+        val cPort = connectPortText.toIntOrNull()
+        if (host.isNotBlank() && pPort != null && cPort != null) {
+            WirelessAdbClient.saveConfig(
+                context,
+                WirelessAdbConfig(
+                    host = host,
+                    connectPort = cPort,
+                    pairingPort = pPort,
+                    paired = snapshot?.wirelessAdbPaired == true
+                )
+            )
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -145,6 +167,26 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val next = !keepPairedNotification
+                    keepPairedNotification = next
+                    WirelessAdbPairingNotifier.setKeepPairedNotificationEnabled(context, next)
+                }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = keepPairedNotification,
+                onCheckedChange = { checked ->
+                    keepPairedNotification = checked
+                    WirelessAdbPairingNotifier.setKeepPairedNotificationEnabled(context, checked)
+                }
+            )
+            Text("Keep 'Paired' notification after success")
+        }
 
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -173,6 +215,17 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     }
                 }
             ) { Text("Pair ADB") }
+
+            OutlinedButton(
+                enabled = !busy && host.isNotBlank() && (pairingPortText.toIntOrNull() ?: -1) > 0,
+                onClick = {
+                    WirelessAdbPairingNotifier.showPairingPrompt(
+                        context = context,
+                        host = host,
+                        port = pairingPortText.toInt()
+                    )
+                }
+            ) { Text("Notify PIN") }
 
             OutlinedButton(
                 enabled = !busy,

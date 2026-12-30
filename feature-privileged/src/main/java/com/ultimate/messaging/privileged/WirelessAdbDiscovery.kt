@@ -46,6 +46,13 @@ class WirelessAdbDiscovery(
                             @Suppress("DEPRECATION")
                             val host = info.host?.hostAddress ?: return
                             if (info.port > 0) {
+                                if (type.contains("pairing")) {
+                                    WirelessAdbPairingNotifier.showPairingPrompt(
+                                        context = appContext,
+                                        host = host,
+                                        port = info.port
+                                    )
+                                }
                                 mainHandler.post {
                                     onFound(DiscoveredAdbEndpoint(type, host, info.port))
                                 }

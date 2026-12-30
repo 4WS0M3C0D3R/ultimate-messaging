@@ -39,10 +39,16 @@ data class GnssSatelliteBlip(
     val elevationDeg: Float,
     val cn0DbHz: Float,
     val basebandCn0DbHz: Float?,
+    val snrDb: Float? = null,
     val carrierFreqMhz: Float?,
     val usedInFix: Boolean,
     val hasEphemeris: Boolean,
     val hasAlmanac: Boolean
+)
+
+data class LostGnssSatellite(
+    val blip: GnssSatelliteBlip,
+    val lastSeenMs: Long
 )
 
 data class GnssRadarSnapshot(
@@ -50,6 +56,7 @@ data class GnssRadarSnapshot(
     val permissionMissing: Boolean = false,
     val lastUpdateMs: Long = 0L,
     val satellites: List<GnssSatelliteBlip> = emptyList(),
+    val lostSatellites: List<LostGnssSatellite> = emptyList(),
     val uniqueSvCount: Int = 0,
     val usedInFixCount: Int = 0,
     val strongLockCount: Int = 0,
@@ -68,6 +75,7 @@ object GnssRadarTracker {
     val snapshot: StateFlow<GnssRadarSnapshot> = _snapshot.asStateFlow()
 
     private val alertedKeys = LinkedHashSet<String>()
+    private val lostHistory = LinkedHashMap<Pair<Int, Int>, LostGnssSatellite>()
 
     @Volatile
     private var appContext: Context? = null
@@ -154,6 +162,11 @@ object GnssRadarTracker {
                     } else {
                         null
                     }
+                    val snrDb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && status.hasSnrDb(i)) {
+                        status.getSnrDb(i)
+                    } else {
+                        null
+                    }
                     val freqMhz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && status.hasCarrierFrequencyHz(i)) {
                         status.getCarrierFrequencyHz(i) / 1_000_000f
                     } else {
@@ -172,6 +185,7 @@ object GnssRadarTracker {
                         elevationDeg = el,
                         cn0DbHz = cn0,
                         basebandCn0DbHz = basebandCn0,
+                        snrDb = snrDb,
                         carrierFreqMhz = freqMhz,
                         usedInFix = used,
                         hasEphemeris = hasEph,
@@ -179,15 +193,45 @@ object GnssRadarTracker {
                     )
                 }
 
+                val nowMs = System.currentTimeMillis()
                 val sortedBlips = blips.sortedByDescending { it.cn0DbHz }
-                val uniqueSvs = blips.distinctBy { it.constellation to it.svid }.size
+                val activeKeys = sortedBlips.map { it.constellation to it.svid }.toSet()
+                val previousActive = _snapshot.value.satellites
+
+                val lostSnapshot = synchronized(lostHistory) {
+                    // Re-promoted as soon as an SV returns to active status
+                    activeKeys.forEach { lostHistory.remove(it) }
+
+                    // Move newly missing SVs into history (keep strongest/latest blip per SV)
+                    previousActive
+                        .filter { (it.constellation to it.svid) !in activeKeys }
+                        .groupBy { it.constellation to it.svid }
+                        .forEach { (key, group) ->
+                            val best = group.maxByOrNull { it.cn0DbHz } ?: return@forEach
+                            lostHistory[key] = LostGnssSatellite(blip = best, lastSeenMs = nowMs)
+                        }
+
+                    // Cap history to 100 most recently lost SVs
+                    if (lostHistory.size > 10000) {
+                        val overflow = lostHistory.entries
+                            .sortedBy { it.value.lastSeenMs }
+                            .take(lostHistory.size - 10000)
+                            .map { it.key }
+                        overflow.forEach { lostHistory.remove(it) }
+                    }
+
+                    lostHistory.values.sortedByDescending { it.lastSeenMs }
+                }
+
+                val uniqueSvs = activeKeys.size
                 val newAlert = maybeNotifyNewLocks(ctx, sortedBlips)
 
                 _snapshot.value = GnssRadarSnapshot(
                     active = true,
                     permissionMissing = false,
-                    lastUpdateMs = System.currentTimeMillis(),
+                    lastUpdateMs = nowMs,
                     satellites = sortedBlips,
+                    lostSatellites = lostSnapshot,
                     uniqueSvCount = uniqueSvs,
                     usedInFixCount = usedCount,
                     strongLockCount = strongCount,

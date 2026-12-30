@@ -11,6 +11,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,10 +56,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -90,6 +95,7 @@ import com.ultimate.messaging.pdu.SpecialSmsLabRecord
 import com.ultimate.messaging.pdu.SpecialSmsLabStore
 import kotlinx.coroutines.delay
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -961,31 +967,140 @@ private fun OfflineGnssRadarCard(
                 }
             }
 
+            var zoom by rememberSaveable { mutableFloatStateOf(1f) }
+            var panOffset by remember { mutableStateOf(Offset.Zero) }
+            var globeMode by rememberSaveable { mutableStateOf(false) }
+            var touchedSv by remember { mutableStateOf<GnssSatelliteBlip?>(null) }
+            var lastCanvasSize by remember { mutableStateOf(Offset.Zero) }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = globeMode,
+                    onClick = { globeMode = !globeMode },
+                    label = { Text(if (globeMode) "Globe (Approx)" else "Sky Polar") }
+                )
+                OutlinedButton(onClick = { zoom = (zoom - 0.5f).coerceIn(1f, 3.5f) }) { Text("-") }
+                Text("${"%.1f".format(zoom)}x", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                OutlinedButton(onClick = { zoom = (zoom + 0.5f).coerceIn(1f, 3.5f) }) { Text("+") }
+                if (zoom > 1f || panOffset != Offset.Zero) {
+                    TextButton(onClick = { zoom = 1f; panOffset = Offset.Zero }) { Text("Reset") }
+                }
+            }
+
+            snapshot.lastFix?.let { fix ->
+                val altText = fix.mslAltitudeMeters?.let { "MSL ${"%.1f".format(it)}m" }
+                    ?: fix.altitudeMeters?.let { "HAE ${"%.1f".format(it)}m" }
+                    ?: "alt —"
+                val vAcc = fix.verticalAccuracyM?.let { "±${"%.1f".format(it)}m" } ?: "—"
+                val hAcc = fix.horizontalAccuracyM?.let { "±${"%.1f".format(it)}m" } ?: "—"
+                Text(
+                    "Fix (${fix.provider}): ${"%.5f".format(fix.latitude)}, ${"%.5f".format(fix.longitude)} • $altText • H:$hAcc V:$vAcc",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color(0xFF64B5F6)
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(250.dp)
+                    .height(260.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF081018))
                     .border(1.dp, Color(0xFF1E3A52), RoundedCornerShape(12.dp))
+                    .pointerInput(zoom) {
+                        detectDragGestures { change, dragAmount ->
+                            if (zoom > 1f) {
+                                change.consume()
+                                panOffset += dragAmount
+                            }
+                        }
+                    }
+                    .pointerInput(filteredSatellites, zoom, panOffset, globeMode) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val hitRadiusPx = 24.dp.toPx()
+
+                                fun hitTest(pos: Offset): GnssSatelliteBlip? {
+                                    val w = lastCanvasSize.x
+                                    val h = lastCanvasSize.y
+                                    if (w <= 0f || h <= 0f) return null
+                                    val center = Offset(w / 2f + panOffset.x, h / 2f + panOffset.y)
+                                    val radius = (min(w, h) / 2f - 12.dp.toPx()) * zoom
+                                    return filteredSatellites.minByOrNull { sv ->
+                                        val elClamped = sv.elevationDeg.coerceIn(0f, 90f)
+                                        val r = ((90f - elClamped) / 90f) * radius
+                                        val rad = Math.toRadians((sv.azimuthDeg - 90f).toDouble())
+                                        val pt = Offset(center.x + (r * cos(rad)).toFloat(), center.y + (r * sin(rad)).toFloat())
+                                        hypot(pt.x - pos.x, pt.y - pos.y)
+                                    }?.takeIf { sv ->
+                                        val elClamped = sv.elevationDeg.coerceIn(0f, 90f)
+                                        val r = ((90f - elClamped) / 90f) * radius
+                                        val rad = Math.toRadians((sv.azimuthDeg - 90f).toDouble())
+                                        val pt = Offset(center.x + (r * cos(rad)).toFloat(), center.y + (r * sin(rad)).toFloat())
+                                        hypot(pt.x - pos.x, pt.y - pos.y) <= hitRadiusPx
+                                    }
+                                }
+
+                                touchedSv = hitTest(down.position)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val current = event.changes.firstOrNull { it.id == down.id }
+                                    if (current == null || !current.pressed) {
+                                        touchedSv = null
+                                        break
+                                    }
+                                    touchedSv = hitTest(current.position)
+                                }
+                            }
+                        }
+                    }
                     .padding(8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val radius = min(size.width, size.height) / 2f - 12f
+                    lastCanvasSize = Offset(size.width, size.height)
+                    val center = Offset(size.width / 2f + panOffset.x, size.height / 2f + panOffset.y)
+                    val radius = (min(size.width, size.height) / 2f - 12.dp.toPx()) * zoom
                     val ringColor = Color(0xFF234763)
 
                     listOf(0.33f, 0.66f, 1.0f).forEach { frac ->
-                        drawCircle(
-                            color = ringColor,
-                            radius = radius * frac,
-                            center = center,
-                            style = Stroke(width = 1.dp.toPx())
-                        )
+                        drawCircle(ringColor, radius * frac, center, style = Stroke(width = 1.dp.toPx()))
                     }
                     drawLine(ringColor, Offset(center.x - radius, center.y), Offset(center.x + radius, center.y), 1.dp.toPx())
                     drawLine(ringColor, Offset(center.x, center.y - radius), Offset(center.x, center.y + radius), 1.dp.toPx())
+
+                    // Subtle NE-SW and NW-SE azimuth guides
+                    val diag = radius * 0.7071f
+                    drawLine(
+                        ringColor.copy(alpha = 0.55f),
+                        Offset(center.x - diag, center.y - diag),
+                        Offset(center.x + diag, center.y + diag),
+                        0.8.dp.toPx()
+                    )
+                    drawLine(
+                        ringColor.copy(alpha = 0.55f),
+                        Offset(center.x + diag, center.y - diag),
+                        Offset(center.x - diag, center.y + diag),
+                        0.8.dp.toPx()
+                    )
+                    
+                    if (globeMode) {
+                        // Offline graticule centered on device lat/lon (approximate visualization)
+                        val latRad = Math.toRadians((snapshot.lastFix?.latitude ?: 28.4).coerceIn(-80.0, 80.0))
+                        val eqScale = cos(latRad).toFloat().coerceIn(0.25f, 1f)
+                        drawOval(
+                            color = Color(0xFF2E6F95).copy(alpha = 0.45f),
+                            topLeft = Offset(center.x - radius * eqScale, center.y - radius),
+                            size = androidx.compose.ui.geometry.Size(radius * 2f * eqScale, radius * 2f),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
 
                     filteredSatellites.forEach { sv ->
                         val elClamped = sv.elevationDeg.coerceIn(0f, 90f)
@@ -995,19 +1110,106 @@ private fun OfflineGnssRadarCard(
                             x = center.x + (r * cos(rad)).toFloat(),
                             y = center.y + (r * sin(rad)).toFloat()
                         )
-                        val dotColor = when {
-                            sv.usedInFix -> Color(0xFF00E676)
-                            sv.cn0DbHz >= 32f -> constellationColor(sv.constellationLabel)
-                            else -> Color(0xFFFFCA28)
+                        val baseColor = constellationColor(sv.constellationLabel)
+                        val isSelected = touchedSv == sv
+
+                        if (isSelected) {
+                            drawCircle(Color.White.copy(alpha = 0.35f), 16.dp.toPx(), pos)
                         }
-                        drawCircle(color = dotColor.copy(alpha = 0.25f), radius = 11.dp.toPx(), center = pos)
-                        drawCircle(color = dotColor, radius = 5.5.dp.toPx(), center = pos)
+                        drawCircle(baseColor.copy(alpha = 0.25f), 11.dp.toPx(), pos)
+                        drawCircle(baseColor, if (isSelected) 7.5.dp.toPx() else 5.5.dp.toPx(), pos)
+                        if (sv.usedInFix) {
+                            drawCircle(Color(0xFF00E676), 7.5.dp.toPx(), pos, style = Stroke(width = 1.8.dp.toPx()))
+                        }
                     }
                 }
-                Text("N", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.TopCenter))
-                Text("S", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.BottomCenter))
-                Text("W", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterStart))
-                Text("E", color = Color(0xFF90A4AE), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterEnd))
+
+                Text(
+                    "N",
+                    color = Color(0xFFCFD8DC),
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(2.dp)
+                )
+                Text(
+                    "NE",
+                    color = Color(0xFF78909C),
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                )
+                Text(
+                    "E",
+                    color = Color(0xFFCFD8DC),
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(2.dp)
+                )
+                Text(
+                    "SE",
+                    color = Color(0xFF78909C),
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)
+                )
+                Text(
+                    "S",
+                    color = Color(0xFFCFD8DC),
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(2.dp)
+                )
+                Text(
+                    "SW",
+                    color = Color(0xFF78909C),
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(2.dp)
+                )
+                Text(
+                    "W",
+                    color = Color(0xFFCFD8DC),
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(2.dp)
+                )
+                Text(
+                    "NW",
+                    color = Color(0xFF78909C),
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.TopStart).padding(2.dp)
+                )
+
+                touchedSv?.let { sv ->
+                    val band = GnssRadarTracker.gnssBandLabel(sv.constellation, sv.carrierFreqMhz)
+                    val bb = sv.basebandCn0DbHz?.let { "${"%.1f".format(it)}dB" } ?: "—"
+                    val snr = sv.snrDb?.let { "${"%.1f".format(it)}dB" } ?: "—"
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xE60B1722))
+                            .border(1.dp, constellationColor(sv.constellationLabel), RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            "${sv.constellationLabel}#${sv.svid} • az ${sv.azimuthDeg.toInt()}° el ${sv.elevationDeg.toInt()}°\n" +
+                                "CN0 ${"%.1f".format(sv.cn0DbHz)} • BB $bb • SNR $snr • $band • fix=${sv.usedInFix}",
+                            color = Color.White,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
             }
 
             snapshot.lastAlertSummary?.let { alert ->
@@ -1052,6 +1254,54 @@ private fun OfflineGnssRadarCard(
                             }
                         }
                     )
+                }
+            }
+
+            val filteredLost = remember(snapshot.lostSatellites, selectedConstellation) {
+                selectedConstellation?.let { sel ->
+                    snapshot.lostSatellites.filter { it.blip.constellationLabel == sel }
+                } ?: snapshot.lostSatellites
+            }
+
+            if (filteredLost.isNotEmpty()) {
+                HorizontalDivider()
+                Text(
+                    "Lost History (${filteredLost.size}) — returns to active on re-sight",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFF90A4AE)
+                )
+                filteredLost.forEach { entry ->
+                    val sv = entry.blip
+                    val lostKey = "lost_${sv.constellationLabel}_${sv.svid}_${entry.lastSeenMs}"
+                    Row(
+                        modifier = Modifier.fillMaxWidth().alpha(0.75f),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${sv.constellationLabel}#${sv.svid} • last ${formatCardTimestamp(entry.lastSeenMs)} • az=${sv.azimuthDeg.toInt()}° el=${sv.elevationDeg.toInt()}°",
+                                color = constellationColor(sv.constellationLabel),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Text(
+                                "CN0:${"%.1f".format(sv.cn0DbHz)}dB-Hz • ${sv.carrierFreqMhz?.let { "${"%.1f".format(it)}MHz" } ?: "—"}",
+                                color = Color(0xFF90A4AE),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        CopyStatusIcon(
+                            copied = copiedKeys[lostKey] == true,
+                            desc = "Copy lost ${sv.constellationLabel}#${sv.svid}",
+                            onClick = {
+                                if (copyWithToast(context, "Lost ${sv.constellationLabel}#${sv.svid}", formatSingleSatelliteTsv(sv))) {
+                                    copiedKeys[lostKey] = true
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
