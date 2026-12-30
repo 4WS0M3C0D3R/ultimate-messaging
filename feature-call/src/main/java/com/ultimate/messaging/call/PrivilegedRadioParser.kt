@@ -2,6 +2,8 @@ package com.ultimate.messaging.call
 
 import android.content.Context
 import com.ultimate.messaging.privileged.PrivilegedBridge
+import java.io.BufferedReader
+import java.io.InputStreamReader
 
 object PrivilegedRadioParser {
     suspend fun captureIncomingCallTrace(
@@ -21,7 +23,10 @@ object PrivilegedRadioParser {
             .take(80)
             .toList()
     }
-}
+
+    fun captureRadioTraceViaRoot(maxLines: Int = 80): List<String> {
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "logcat -b radio -d -t $maxLines"))
             val out = BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                 br.lineSequence()
                     .filter { line ->
