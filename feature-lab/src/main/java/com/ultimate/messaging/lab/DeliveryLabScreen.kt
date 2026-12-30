@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -867,12 +868,14 @@ private fun constellationColor(label: String): Color = when (label) {
 private fun OfflineGnssRadarCard(
     snapshot: GnssRadarSnapshot,
     copied: Boolean,
+    copiedKeys: MutableMap<String, Boolean>,
     selectedConstellation: String?,
     onSelectConstellation: (String?) -> Unit,
     onToggleListen: () -> Unit,
     onResetAlerts: () -> Unit,
     onCopy: () -> Unit
 ) {
+    val context = LocalContext.current
     val constellations = remember(snapshot.constellationCounts, selectedConstellation) {
         val knownOrder = listOf("GPS", "GAL", "GLO", "BDS", "NavIC", "QZSS", "SBAS")
         val extras = snapshot.constellationCounts.keys.filterNot { it in knownOrder }.sorted()
@@ -902,8 +905,9 @@ private fun OfflineGnssRadarCard(
                     Icon(Icons.Outlined.Radar, contentDescription = null, tint = Color(0xFF00E5FF))
                     Column {
                         Text("Offline GNSS Sky Radar", style = MaterialTheme.typography.titleMedium, color = Color(0xFF00E5FF))
+                        val uniqueFiltered = filteredSatellites.distinctBy { it.constellation to it.svid }.size
                         Text(
-                            "SVs: ${filteredSatellites.size}/${snapshot.satellites.size} • Fix: ${filteredSatellites.count { it.usedInFix }} • ≥32 dB-Hz: ${filteredSatellites.count { it.cn0DbHz >= 32f }}",
+                            "SVs: $uniqueFiltered uniq (${filteredSatellites.size} sig) • Fix: ${filteredSatellites.count { it.usedInFix }} • ≥32 dB-Hz: ${filteredSatellites.count { it.cn0DbHz >= 32f }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1015,28 +1019,60 @@ private fun OfflineGnssRadarCard(
                 )
             }
 
-            filteredSatellites.take(8).forEach { sv ->
+            filteredSatellites.forEach { sv ->
                 val color = constellationColor(sv.constellationLabel)
+                val band = GnssRadarTracker.gnssBandLabel(sv.constellation, sv.carrierFreqMhz)
+                val freqTag = sv.carrierFreqMhz?.let { "${"%.1f".format(it)}MHz" } ?: "0"
+                val svKey = "sv_${sv.constellationLabel}_${sv.svid}_$freqTag"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "${sv.constellationLabel} #${sv.svid}  az=${sv.azimuthDeg.toInt()}° el=${sv.elevationDeg.toInt()}°",
-                        color = color,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                    Text(
-                        "${"%.1f".format(sv.cn0DbHz)} dB-Hz" + (sv.carrierFreqMhz?.let { " • ${"%.1f".format(it)}MHz" } ?: "") + (if (sv.usedInFix) " • FIX" else ""),
-                        color = if (sv.usedInFix) Color(0xFF00E676) else Color(0xFFCFD8DC),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "${sv.constellationLabel}#${sv.svid}  az=${sv.azimuthDeg.toInt()}° el=${sv.elevationDeg.toInt()}°",
+                            color = color,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Text(
+                            "DL:${sv.carrierFreqMhz?.let { "${"%.1f".format(it)}MHz ($band)" } ?: "—"} • UL:N/A • ${"%.1f".format(sv.cn0DbHz)}dB-Hz" + (if (sv.usedInFix) " • FIX" else ""),
+                            color = if (sv.usedInFix) Color(0xFF00E676) else Color(0xFFCFD8DC),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    CopyStatusIcon(
+                        copied = copiedKeys[svKey] == true,
+                        desc = "Copy ${sv.constellationLabel}#${sv.svid}",
+                        onClick = {
+                            if (copyWithToast(context, "${sv.constellationLabel}#${sv.svid}", formatSingleSatelliteTsv(sv))) {
+                                copiedKeys[svKey] = true
+                            }
+                        }
                     )
                 }
             }
         }
+    }
+}
+
+private fun formatSingleSatelliteTsv(sv: GnssSatelliteBlip): String {
+    val rxMhz = sv.carrierFreqMhz?.let { "${"%.1f".format(it)}MHz" } ?: "—"
+    val band = GnssRadarTracker.gnssBandLabel(sv.constellation, sv.carrierFreqMhz)
+    val bbCn0 = sv.basebandCn0DbHz?.let { "${"%.1f".format(it)}dB-Hz" } ?: "—"
+    return buildString {
+        append("${sv.constellationLabel}#${sv.svid}\t")
+        append("az=${sv.azimuthDeg.toInt()}°\t")
+        append("el=${sv.elevationDeg.toInt()}°\t")
+        append("cn0=${"%.1f".format(sv.cn0DbHz)}dB-Hz\t")
+        append("bb_cn0=$bbCn0\t")
+        append("dl_freq=$rxMhz ($band)\t")
+        append("ul_freq=N/A(RX-only)\t")
+        append("fix=${sv.usedInFix}\t")
+        append("eph=${sv.hasEphemeris}\t")
+        append("alm=${sv.hasAlmanac}")
     }
 }
 
@@ -1122,11 +1158,11 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
         BroadcastLogStore.init(context)
     }
 
-    DisposableEffect(Unit) {
+    /*DisposableEffect(Unit) {
         onDispose {
             GnssRadarTracker.stop()
         }
-    }
+    }*/
 
     LaunchedEffect(protocol, filter) {
         selected.clear()
@@ -1328,6 +1364,7 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
             OfflineGnssRadarCard(
                 snapshot = radarSnapshot,
                 copied = copiedKeys["gnss_radar_copy"] == true,
+                copiedKeys = copiedKeys,
                 selectedConstellation = selectedConstellation,
                 onSelectConstellation = { selectedConstellation = it },
                 onToggleListen = {

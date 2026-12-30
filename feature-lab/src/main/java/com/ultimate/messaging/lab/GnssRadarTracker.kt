@@ -18,6 +18,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
 
+data class GnssFixTelemetry(
+    val provider: String,
+    val latitude: Double,
+    val longitude: Double,
+    val altitudeMeters: Double?,
+    val mslAltitudeMeters: Double?,
+    val speedMps: Float?,
+    val bearingDeg: Float?,
+    val horizontalAccuracyM: Float?,
+    val verticalAccuracyM: Float?,
+    val fixTimeMs: Long
+)
+
 data class GnssSatelliteBlip(
     val constellation: Int,
     val constellationLabel: String,
@@ -25,9 +38,11 @@ data class GnssSatelliteBlip(
     val azimuthDeg: Float,
     val elevationDeg: Float,
     val cn0DbHz: Float,
+    val basebandCn0DbHz: Float?,
     val carrierFreqMhz: Float?,
     val usedInFix: Boolean,
-    val hasEphemeris: Boolean
+    val hasEphemeris: Boolean,
+    val hasAlmanac: Boolean
 )
 
 data class GnssRadarSnapshot(
@@ -35,10 +50,12 @@ data class GnssRadarSnapshot(
     val permissionMissing: Boolean = false,
     val lastUpdateMs: Long = 0L,
     val satellites: List<GnssSatelliteBlip> = emptyList(),
+    val uniqueSvCount: Int = 0,
     val usedInFixCount: Int = 0,
     val strongLockCount: Int = 0,
     val constellationCounts: Map<String, Int> = emptyMap(),
-    val lastAlertSummary: String? = null
+    val lastAlertSummary: String? = null,
+    val lastFix: GnssFixTelemetry? = null
 )
 
 object GnssRadarTracker {
@@ -63,7 +80,28 @@ object GnssRadarTracker {
 
     private val passiveLocationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            // Keeps the GNSS engine active for offline GnssStatus callbacks.
+            val mslAlt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && location.hasMslAltitude()) {
+                location.mslAltitudeMeters
+            } else {
+                null
+            }
+            val fix = GnssFixTelemetry(
+                provider = location.provider ?: "gps",
+                latitude = location.latitude,
+                longitude = location.longitude,
+                altitudeMeters = if (location.hasAltitude()) location.altitude else null,
+                mslAltitudeMeters = mslAlt,
+                speedMps = if (location.hasSpeed()) location.speed else null,
+                bearingDeg = if (location.hasBearing()) location.bearing else null,
+                horizontalAccuracyM = if (location.hasAccuracy()) location.accuracy else null,
+                verticalAccuracyM = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasVerticalAccuracy()) {
+                    location.verticalAccuracyMeters
+                } else {
+                    null
+                },
+                fixTimeMs = location.time
+            )
+            _snapshot.value = _snapshot.value.copy(lastFix = fix)
         }
 
         @Deprecated("Deprecated in Android API")
@@ -110,6 +148,12 @@ object GnssRadarTracker {
                     val cn0 = status.getCn0DbHz(i)
                     val used = status.usedInFix(i)
                     val hasEph = status.hasEphemerisData(i)
+                    val hasAlm = status.hasAlmanacData(i)
+                    val basebandCn0 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && status.hasBasebandCn0DbHz(i)) {
+                        status.getBasebandCn0DbHz(i)
+                    } else {
+                        null
+                    }
                     val freqMhz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && status.hasCarrierFrequencyHz(i)) {
                         status.getCarrierFrequencyHz(i) / 1_000_000f
                     } else {
@@ -127,13 +171,16 @@ object GnssRadarTracker {
                         azimuthDeg = az,
                         elevationDeg = el,
                         cn0DbHz = cn0,
+                        basebandCn0DbHz = basebandCn0,
                         carrierFreqMhz = freqMhz,
                         usedInFix = used,
-                        hasEphemeris = hasEph
+                        hasEphemeris = hasEph,
+                        hasAlmanac = hasAlm
                     )
                 }
 
                 val sortedBlips = blips.sortedByDescending { it.cn0DbHz }
+                val uniqueSvs = blips.distinctBy { it.constellation to it.svid }.size
                 val newAlert = maybeNotifyNewLocks(ctx, sortedBlips)
 
                 _snapshot.value = GnssRadarSnapshot(
@@ -141,10 +188,12 @@ object GnssRadarTracker {
                     permissionMissing = false,
                     lastUpdateMs = System.currentTimeMillis(),
                     satellites = sortedBlips,
+                    uniqueSvCount = uniqueSvs,
                     usedInFixCount = usedCount,
                     strongLockCount = strongCount,
                     constellationCounts = counts,
-                    lastAlertSummary = newAlert ?: _snapshot.value.lastAlertSummary
+                    lastAlertSummary = newAlert ?: _snapshot.value.lastAlertSummary,
+                    lastFix = _snapshot.value.lastFix
                 )
             }
         }
@@ -260,5 +309,47 @@ object GnssRadarTracker {
         GnssStatus.CONSTELLATION_QZSS -> "QZSS"
         GnssStatus.CONSTELLATION_SBAS -> "SBAS"
         else -> "SV-$type"
+    }
+
+    fun gnssBandLabel(constellation: Int, freqMhz: Float?): String {
+        if (freqMhz == null || freqMhz <= 0f) return "—"
+        return when (constellation) {
+            GnssStatus.CONSTELLATION_GPS -> when {
+                freqMhz in 1570f..1582f -> "L1"
+                freqMhz in 1220f..1235f -> "L2"
+                freqMhz in 1170f..1185f -> "L5"
+                else -> "L-band"
+            }
+            GnssStatus.CONSTELLATION_GALILEO -> when {
+                freqMhz in 1570f..1582f -> "E1"
+                freqMhz in 1170f..1215f -> "E5a/E5"
+                freqMhz in 1260f..1300f -> "E6"
+                else -> "E-band"
+            }
+            GnssStatus.CONSTELLATION_BEIDOU -> when {
+                freqMhz in 1558f..1565f -> "B1I"
+                freqMhz in 1570f..1580f -> "B1C"
+                freqMhz in 1170f..1185f -> "B2a"
+                freqMhz in 1200f..1215f -> "B2"
+                freqMhz in 1260f..1278f -> "B3I"
+                else -> "B-band"
+            }
+            GnssStatus.CONSTELLATION_GLONASS -> when {
+                freqMhz in 1595f..1615f -> "G1"
+                freqMhz in 1240f..1256f -> "G2"
+                else -> "G-band"
+            }
+            GnssStatus.CONSTELLATION_QZSS -> when {
+                freqMhz in 1570f..1582f -> "L1"
+                freqMhz in 1170f..1185f -> "L5"
+                else -> "Q-band"
+            }
+            GnssStatus.CONSTELLATION_IRNSS -> when {
+                freqMhz in 1170f..1185f -> "L5"
+                freqMhz in 1570f..1582f -> "L1"
+                else -> "S/L-band"
+            }
+            else -> "GNSS"
+        }
     }
 }
