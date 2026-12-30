@@ -177,7 +177,7 @@ class MainActivity : AppCompatActivity() {
                                 isUnlocked = false
                                 biometricPromptedThisSession = false
                             }
-                            if (!isChangingConfigurations) {
+                            if (!isChangingConfigurations && isFinishing) {
                                 SecurityManager.revokeCaptureUnlock(context)
                                 captureAllowed = false
                             }
@@ -283,6 +283,7 @@ class MainActivity : AppCompatActivity() {
                                         backupError = "Too many attempts. Wait ${rem}s."
                                     } else if (SecurityManager.verifyBackupTotpForCapture(context, backupCodeInput)) {
                                         captureAllowed = true
+                                        setCaptureAllowed(true)
                                         showCaptureAuthDialog = false
                                     } else {
                                         SecurityManager.revokeCaptureUnlock(context)
