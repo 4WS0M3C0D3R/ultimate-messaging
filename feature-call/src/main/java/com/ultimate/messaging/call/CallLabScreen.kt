@@ -81,6 +81,16 @@ private fun rfMetricColor(cell: CellTowerSnapshot, defaultColor: Color): Color {
 }
 
 @Composable
+private fun rfMetricColor(cell: CellTowerSnapshot, defaultColor: Color): Color {
+    val dbm = cell.rsrpOrDbm ?: return defaultColor
+    return when {
+        dbm >= -95 -> Color(0xFF00E676)
+        dbm >= -110 -> Color(0xFFFFCA28)
+        else -> Color(0xFFFF5252)
+    }
+}
+
+@Composable
 private fun CallPill(text: String, color: Color) {
     Box(
         modifier = Modifier
@@ -104,6 +114,7 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val records by CallCaptureStore.records.collectAsState()
     var filter by remember { mutableStateOf(CallLabFilter.ALL) }
+    val netCtx = remember(records.size) { LocalRfCollector.captureNetworkContext(context) }
     var exportFormat by remember { mutableStateOf(CallExportFormat.TSV) }
     val expandedCards = remember { mutableStateMapOf<Long, Boolean>() }
     val expandedRf = remember { mutableStateMapOf<Long, Boolean>() }
@@ -277,6 +288,41 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF00E5FF).copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "NET: ${netCtx.activeTransport}" +
+                    (if (netCtx.interfaceName.isNotBlank()) " (${netCtx.interfaceName})" else "") +
+                    (if (netCtx.operatorMccMnc.isNotBlank()) " • ${netCtx.operatorMccMnc}" else "") +
+                    (if (netCtx.isRoaming) " • ROAM" else "") +
+                    (if (netCtx.dnsServers.isNotEmpty()) " • DNS:${netCtx.dnsServers.first()}" else ""),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = Color(0xFF00E5FF),
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = {
+                    copyText(
+                        context,
+                        "Network Context",
+                        "transport=${netCtx.activeTransport} iface=${netCtx.interfaceName} " +
+                            "mccMnc=${netCtx.operatorMccMnc} roaming=${netCtx.isRoaming} " +
+                            "metered=${netCtx.isMetered} dns=${netCtx.dnsServers.joinToString(",")}"
+                    )
+                },
+                modifier = Modifier.size(24.dp)
+            ) {
+                Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Net", modifier = Modifier.size(14.dp))
+            }
+        }
+
         if (filtered.isEmpty()) {
             Text(
                 "No call telemetry records yet. Tap Sync CallLog, Snapshot RF (captures your local serving & neighboring towers), or Trace to decode a Q.850/SIP code.",
@@ -322,11 +368,19 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
 
                     AnimatedVisibility(visible = isExpanded) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (rec.carrierName.isNotBlank()) {
+                            val metaParts = buildList {
+                                if (rec.carrierName.isNotBlank()) add(rec.carrierName)
+                                if (rec.simSlotIndex >= 0) add("SIM ${rec.simSlotIndex + 1}")
+                                if (rec.bearerType.isNotBlank()) add(rec.bearerType)
+                                if (rec.networkOperatorMccMnc.isNotBlank()) add(rec.networkOperatorMccMnc)
+                                if (rec.isRoaming) add("ROAMING")
+                                if (rec.geocodedLocation.isNotBlank()) add(rec.geocodedLocation)
+                            }
+                            if (metaParts.isNotEmpty()) {
                                 Text(
-                                    "Meta: ${rec.carrierName}",
+                                    "Meta: ${metaParts.joinToString(" • ")}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (rec.isRoaming) Color(0xFFFFCA28) else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             rec.timing.initiatedMs?.let { ts ->

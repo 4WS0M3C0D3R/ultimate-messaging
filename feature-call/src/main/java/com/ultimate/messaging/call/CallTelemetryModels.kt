@@ -62,6 +62,17 @@ data class CallTiming(
         } else null
 }
 
+data class NetworkContextSnapshot(
+    val activeTransport: String = "UNKNOWN", // CELLULAR, WIFI, VPN, ETHERNET, NONE
+    val interfaceName: String = "",
+    val dnsServers: List<String> = emptyList(),
+    val isMetered: Boolean = false,
+    val isRoaming: Boolean = false,
+    val operatorMccMnc: String = "",
+    val dataNetworkType: String = "",
+    val voiceNetworkType: String = ""
+)
+
 data class CallTelemetryRecord(
     val id: Long,
     val source: String, // "LIVE", "CALL_LOG", "MANUAL_TRACE"
@@ -72,6 +83,10 @@ data class CallTelemetryRecord(
     val subscriptionId: Int = -1,
     val simSlotIndex: Int = -1,
     val carrierName: String = "",
+    val networkOperatorMccMnc: String = "",
+    val bearerType: String = "",
+    val isRoaming: Boolean = false,
+    val geocodedLocation: String = "",
     val features: List<String> = emptyList(), // e.g., "HD", "VOLTE", "WIFI", "VIDEO"
     val timing: CallTiming = CallTiming(),
     val disconnectCause: DecodedCause? = null,

@@ -17,6 +17,36 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 object LocalRfCollector {
+    @SuppressLint("MissingPermission")
+    fun captureNetworkContext(context: Context, subId: Int = -1): NetworkContextSnapshot {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val activeNet = cm?.activeNetwork
+        val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
+        val linkProps = activeNet?.let { cm.getLinkProperties(it) }
+
+        val transport = when {
+            caps == null -> "NONE"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+            else -> "OTHER"
+        }
+
+        val baseTm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val tm = if (subId >= 0) baseTm?.createForSubscriptionId(subId) else baseTm
+
+        return NetworkContextSnapshot(
+            activeTransport = transport,
+            interfaceName = linkProps?.interfaceName.orEmpty(),
+            dnsServers = linkProps?.dnsServers.orEmpty().mapNotNull { it.hostAddress },
+            isMetered = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false,
+            isRoaming = tm?.isNetworkRoaming == true,
+            operatorMccMnc = tm?.networkOperator.orEmpty(),
+            dataNetworkType = tm?.dataNetworkType?.toString().orEmpty(),
+            voiceNetworkType = tm?.voiceNetworkType?.toString().orEmpty()
+        )
+    }
 
     @SuppressLint("MissingPermission")
     fun captureSnapshot(context: Context, stage: String, subId: Int = -1): List<CellTowerSnapshot> {

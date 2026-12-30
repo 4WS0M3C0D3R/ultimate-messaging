@@ -148,6 +148,20 @@ class MainActivity : AppCompatActivity() {
                 if (needed.isNotEmpty()) {
                     permissionsLauncher.launch(needed.toTypedArray())
                 }
+                if (ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.READ_CALL_LOG
+                    ) == PackageManager.PERMISSION_GRANTED &&
+                    com.ultimate.messaging.call.CallCaptureStore.records.value.isEmpty()
+                ) {
+                    val imported = com.ultimate.messaging.call.CallLogImporter.importRecent(
+                        applicationContext,
+                        40
+                    )
+                    if (imported.isNotEmpty()) {
+                        com.ultimate.messaging.call.CallCaptureStore.addAllDeduped(imported)
+                    }
+                }
             }
             var palette by remember { mutableStateOf(ThemePalette.CYBER_AMOLED) }
             var lockRequired by remember { mutableStateOf(SecurityManager.isLockRequired(context)) }
