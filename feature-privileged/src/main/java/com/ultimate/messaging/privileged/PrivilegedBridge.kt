@@ -1,69 +1,45 @@
 package com.ultimate.messaging.privileged
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 enum class PrivilegeMode {
     NONE,
-    SHIZUKU,
+    WIRELESS_ADB,
     ROOT_SU
 }
 
 data class PrivilegeSnapshot(
-    val shizukuInstalled: Boolean,
-    val shizukuBinderActive: Boolean,
-    val shizukuPermissionGranted: Boolean,
+    val wirelessAdbPaired: Boolean,
+    val wirelessAdbReachable: Boolean,
+    val wirelessAdbEndpoint: String,
     val rootAvailable: Boolean,
     val activeMode: PrivilegeMode,
     val detail: String
 )
 
 object PrivilegedBridge {
-    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-    private const val SHIZUKU_PERMISSION = "moe.shizuku.permission.API_V23"
-
-    fun isShizukuInstalled(context: Context): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.packageManager.getPackageInfo(
-                SHIZUKU_PACKAGE,
-                PackageManager.PackageInfoFlags.of(0)
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0)
-        }
-        true
-    }.getOrDefault(false)
-
     suspend fun probe(context: Context, checkRoot: Boolean = true): PrivilegeSnapshot =
         withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
-            val installed = isShizukuInstalled(appCtx)
-            val binderActive = probeShizukuBinder()
-            val shizukuPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                appCtx.checkSelfPermission(SHIZUKU_PERMISSION) == PackageManager.PERMISSION_GRANTED
-            } else {
-                installed
-            }
-
+            val cfg = WirelessAdbClient.loadConfig(appCtx)
+            val reachable = WirelessAdbClient.isReachable(cfg)
             val rootOk = if (checkRoot) probeRootSu() else false
             val mode = when {
                 rootOk -> PrivilegeMode.ROOT_SU
-                binderActive && shizukuPerm -> PrivilegeMode.SHIZUKU
+                reachable -> PrivilegeMode.WIRELESS_ADB
                 else -> PrivilegeMode.NONE
             }
 
+            val endpoint = "${cfg.host}:${cfg.connectPort}"
             val detail = buildString {
-                append("Shizuku: ")
+                append("Wireless ADB ($endpoint): ")
                 append(
                     when {
-                        !installed -> "not installed"
-                        binderActive && shizukuPerm -> "binder ready + granted"
-                        binderActive -> "binder ready (permission pending)"
-                        else -> "installed (service inactive)"
+                        reachable -> "reachable"
+                        cfg.paired -> "paired (offline/port closed)"
+                        else -> "not paired"
                     }
                 )
                 if (checkRoot) {
@@ -73,14 +49,20 @@ object PrivilegedBridge {
             }
 
             PrivilegeSnapshot(
-                shizukuInstalled = installed,
-                shizukuBinderActive = binderActive,
-                shizukuPermissionGranted = shizukuPerm,
+                wirelessAdbPaired = cfg.paired,
+                wirelessAdbReachable = reachable,
+                wirelessAdbEndpoint = endpoint,
                 rootAvailable = rootOk,
                 activeMode = mode,
                 detail = detail
             )
         }
+
+    suspend fun runShell(context: Context, command: String): Result<String> {
+        val rootResult = runRootShell(command)
+        if (rootResult.isSuccess) return rootResult
+        return WirelessAdbClient.execShell(context, command)
+    }
 
     suspend fun runRootShell(command: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -94,15 +76,6 @@ object PrivilegedBridge {
             }
             output
         }
-    }
-
-    private fun probeShizukuBinder(): Boolean {
-        // Reflective Shizuku probe so compilation never fails if Shizuku SDK isn't on classpath.
-        return runCatching {
-            val clazz = Class.forName("rikka.shizuku.Shizuku")
-            val ping = clazz.getMethod("pingBinder").invoke(null) as? Boolean
-            ping == true
-        }.getOrDefault(false)
     }
 
     private fun probeRootSu(): Boolean = runCatching {

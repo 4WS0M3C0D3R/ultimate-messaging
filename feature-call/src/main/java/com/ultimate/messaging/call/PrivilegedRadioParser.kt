@@ -9,9 +9,29 @@ object PrivilegedRadioParser {
      * Attempts to pull recent call/IMS lines from `logcat -b radio -d` using root (`su`).
      * On Shizuku-only setups, pass the command runner through your `:feature-privileged` bridge.
      */
-    fun captureRadioTraceViaRoot(maxLines: Int = 80): List<String> {
-        return try {
-            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "logcat -b radio -d -t $maxLines"))
+    suspend fun captureIncomingCallTrace(
+        context: Context,
+        maxLines: Int = 120
+    ): List<String> {
+        val cmd =
+            "logcat -b radio -d -t $maxLines; echo '---TELEPHONY_REG---'; dumpsys telephony.registry | head -n 60"
+        val raw = PrivilegedBridge.runShell(context, cmd).getOrElse { return emptyList() }
+        return raw.lineSequence()
+            .filter { line ->
+                line.contains("---", ignoreCase = false) ||
+                    line.contains("RING", ignoreCase = true) ||
+                    line.contains("MT_CALL", ignoreCase = true) ||
+                    line.contains("CALL_STATE", ignoreCase = true) ||
+                    line.contains("INVITE", ignoreCase = true) ||
+                    line.contains("SIP/2.0", ignoreCase = true) ||
+                    line.contains("DISCONNECT", ignoreCase = true) ||
+                    line.contains("CAUSE", ignoreCase = true) ||
+                    line.contains("SRVCC", ignoreCase = true) ||
+                    line.contains("IMS", ignoreCase = true)
+            }
+            .take(80)
+            .toList()
+    }
             val out = BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                 br.lineSequence()
                     .filter { line ->

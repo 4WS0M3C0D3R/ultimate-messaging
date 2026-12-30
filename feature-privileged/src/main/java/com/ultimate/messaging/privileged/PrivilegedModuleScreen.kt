@@ -1,6 +1,5 @@
 package com.ultimate.messaging.privileged
 
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,8 +14,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,14 +35,13 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var installed by remember { mutableStateOf(PrivilegedBridge.isShizukuInstalled(context)) }
+    val initialCfg = remember { WirelessAdbClient.loadConfig(context) }
+    var host by remember { mutableStateOf(initialCfg.host) }
+    var connectPortText by remember { mutableStateOf(initialCfg.connectPort.toString()) }
+    var pairingPortText by remember { mutableStateOf(initialCfg.pairingPort.toString()) }
+    var pairingCode by remember { mutableStateOf("") }
     var snapshot by remember { mutableStateOf<PrivilegeSnapshot?>(null) }
-    var statusText by remember {
-        mutableStateOf(
-            if (installed) "Shizuku: Installed (probing binder...)"
-            else "Shizuku: Not installed • Root: Not checked"
-        )
-    }
+    var statusText by remember { mutableStateOf("Wireless ADB: Probing... • Root: Not checked") }
     var diagOutput by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
@@ -50,7 +50,6 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             busy = true
             val result = PrivilegedBridge.probe(context, checkRoot = checkRoot)
             snapshot = result
-            installed = result.shizukuInstalled
             statusText = result.detail
             busy = false
         }
@@ -60,6 +59,22 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         refreshProbe(checkRoot = false)
     }
 
+    DisposableEffect(context) {
+        val discovery = WirelessAdbDiscovery(context) { endpoint ->
+            host = endpoint.host
+            when {
+                endpoint.serviceType.contains("pairing") -> {
+                    pairingPortText = endpoint.port.toString()
+                }
+                endpoint.serviceType.contains("connect") -> {
+                    connectPortText = endpoint.port.toString()
+                }
+            }
+        }
+        discovery.start()
+        onDispose { discovery.stop() }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -67,38 +82,85 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Shizuku & Root", style = MaterialTheme.typography.headlineSmall)
+        Text("Ultimate WL-ADB & Root", style = MaterialTheme.typography.headlineSmall)
         Text(statusText, style = MaterialTheme.typography.bodyMedium)
 
         snapshot?.let { snap ->
             Text(
-                "Active mode: ${snap.activeMode.name}",
+                "Active mode: ${snap.activeMode.name} • mDNS pair:${pairingPortText.ifBlank { "—" }} / conn:${connectPortText.ifBlank { "—" }}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
+        OutlinedTextField(
+            value = host,
+            onValueChange = { host = it },
+            label = { Text("ADB Host") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = pairingPortText,
+                onValueChange = { pairingPortText = it.filter(Char::isDigit) },
+                label = { Text("Pair Port") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = connectPortText,
+                onValueChange = { connectPortText = it.filter(Char::isDigit) },
+                label = { Text("Connect Port") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        OutlinedTextField(
+            value = pairingCode,
+            onValueChange = { pairingCode = it.filter(Char::isDigit).take(6) },
+            label = { Text("6-Digit Pairing Code") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 enabled = !busy,
                 onClick = {
-                    val launch = context.packageManager.getLaunchIntentForPackage(PrivilegedBridge.SHIZUKU_PACKAGE)
-                    if (launch != null) {
-                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(launch)
-                        statusText = if (installed) {
-                            "Opened Shizuku service manager"
-                        } else {
-                            "Opened Shizuku app to start/allow service"
-                        }
-                    } else {
-                        Toast.makeText(context, "Shizuku app not installed :(", Toast.LENGTH_SHORT).show()
-                        statusText = "Shizuku: Not installed"
+                    scope.launch {
+                        busy = true
+                        val res = WirelessAdbClient.pair(
+                            context = context,
+                            host = host,
+                            pairingPort = pairingPortText.toIntOrNull() ?: 37099,
+                            connectPort = connectPortText.toIntOrNull() ?: 5555,
+                            pairingCode = pairingCode
+                        )
+                        statusText = res.fold(
+                            onSuccess = { it },
+                            onFailure = { "Pair failed: ${it.message}" }
+                        )
+                        refreshProbe(checkRoot = false)
+                        busy = false
                     }
                 }
-            ) {
-                Text(if (installed) "Open Shizuku" else "Start / Open Shizuku")
-            }
+            ) { Text("Pair ADB") }
+
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    WirelessAdbClient.saveConfig(
+                        context,
+                        WirelessAdbConfig(
+                            host = host,
+                            connectPort = connectPortText.toIntOrNull() ?: 5555,
+                            pairingPort = pairingPortText.toIntOrNull() ?: 37099,
+                            paired = snapshot?.wirelessAdbPaired == true
+                        )
+                    )
+                    refreshProbe(checkRoot = true)
+                }
+            ) { Text("Probe / Root") }
 
             OutlinedButton(
                 enabled = !busy,
@@ -107,7 +169,6 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                         busy = true
                         val result = PrivilegedBridge.probe(context, checkRoot = true)
                         snapshot = result
-                        installed = result.shizukuInstalled
                         statusText = if (result.rootAvailable) {
                             "Root (su): Available :)"
                         } else {
@@ -128,7 +189,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 onClick = {
                     scope.launch {
                         busy = true
-                        val res = PrivilegedBridge.runRootShell("dumpsys isms | head -n 40")
+                        val res = PrivilegedBridge.runShell(context, "dumpsys isms | head -n 40")
                         diagOutput = res.fold(
                             onSuccess = { it.ifBlank { "(empty output)" } },
                             onFailure = { "Error: ${it.message}" }
@@ -137,7 +198,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     }
                 }
             ) {
-                Text("Snapshot isms (su)")
+                Text("Snapshot isms")
             }
         }
 
