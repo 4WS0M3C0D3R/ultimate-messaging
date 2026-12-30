@@ -56,6 +56,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -98,6 +99,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 private enum class ExportFormat { TSV, JSON }
 private enum class LabFilter { ALL, DECODED, PENDING }
@@ -865,77 +867,7 @@ private fun constellationColor(label: String): Color = when (label) {
     else -> Color(0xFF90A4AE)
 }
 
-@Composable
-private fun OfflineGnssRadarCard(
-    snapshot: GnssRadarSnapshot,
-    copied: Boolean,
-    copiedKeys: MutableMap<String, Boolean>,
-    selectedConstellation: String?,
-    onSelectConstellation: (String?) -> Unit,
-    onToggleListen: () -> Unit,
-    onResetAlerts: () -> Unit,
-    onCopy: () -> Unit
-) {
-    val context = LocalContext.current
-    val constellations = remember(snapshot.constellationCounts, selectedConstellation) {
-        val knownOrder = listOf("GPS", "GAL", "GLO", "BDS", "NavIC", "QZSS", "SBAS")
-        val extras = snapshot.constellationCounts.keys.filterNot { it in knownOrder }.sorted()
-        (knownOrder + extras).filter {
-            (snapshot.constellationCounts[it] ?: 0) > 0 || it == selectedConstellation
-        }
-    }
-    val filteredSatellites = remember(snapshot.satellites, selectedConstellation) {
-        selectedConstellation?.let { sel ->
-            snapshot.satellites.filter { it.constellationLabel == sel }
-        } ?: snapshot.satellites
-    }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.Radar, contentDescription = null, tint = Color(0xFF00E5FF))
-                    Column {
-                        Text("Offline GNSS Sky Radar", style = MaterialTheme.typography.titleMedium, color = Color(0xFF00E5FF))
-                        val uniqueFiltered = filteredSatellites.distinctBy { it.constellation to it.svid }.size
-                        Text(
-                            "SVs: $uniqueFiltered uniq (${filteredSatellites.size} sig) • Fix: ${filteredSatellites.count { it.usedInFix }} • ≥32 dB-Hz: ${filteredSatellites.count { it.cn0DbHz >= 32f }}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.alpha(if (filteredSatellites.isNotEmpty()) 1f else 0.35f)) {
-                        CopyStatusIcon(
-                            copied = copied,
-                            desc = "Copy GNSS Radar",
-                            onClick = { if (filteredSatellites.isNotEmpty()) onCopy() }
-                        )
-                    }
-                    OutlinedButton(onClick = onResetAlerts) { Text("Reset Alerts") }
-                    Button(onClick = onToggleListen) { Text(if (snapshot.active) "Stop" else "Listen") }
-                }
-            }
-
-            if (snapshot.permissionMissing) {
-                Text(
-                    "ACCESS_FINE_LOCATION is required for offline GNSS sky-radar callbacks.",
-                    color = Color(0xFFFF5252),
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            enum class GnssQuickFilter {
+enum class GnssQuickFilter {
     ALL,
     FIX,
     STRONG_32,
@@ -1025,6 +957,94 @@ fun GnssConstellationFilterBar(
         }
     }
 }
+
+@Composable
+private fun OfflineGnssRadarCard(
+    snapshot: GnssRadarSnapshot,
+    copied: Boolean,
+    copiedKeys: MutableMap<String, Boolean>,
+    selectedConstellation: String?,
+    onSelectConstellation: (String?) -> Unit,
+    quickFilter: GnssQuickFilter,
+    onSelectQuickFilter: (GnssQuickFilter) -> Unit,
+    onToggleListen: () -> Unit,
+    onResetAlerts: () -> Unit,
+    onCopy: () -> Unit
+) {
+    val context = LocalContext.current
+    val constellations = remember(snapshot.constellationCounts, selectedConstellation) {
+        val knownOrder = listOf("GPS", "GAL", "GLO", "BDS", "NavIC", "QZSS", "SBAS")
+        val extras = snapshot.constellationCounts.keys.filterNot { it in knownOrder }.sorted()
+        (knownOrder + extras).filter {
+            (snapshot.constellationCounts[it] ?: 0) > 0 || it == selectedConstellation
+        }
+    }
+    val filteredSatellites = remember(snapshot.satellites, selectedConstellation, quickFilter) {
+        snapshot.satellites.filter { sv ->
+            val matchesConstellation = selectedConstellation == null || sv.constellationLabel == selectedConstellation
+            val matchesQuick = when (quickFilter) {
+                GnssQuickFilter.ALL -> true
+                GnssQuickFilter.LOST -> false
+                GnssQuickFilter.FIX -> sv.usedInFix
+                GnssQuickFilter.STRONG_32 -> sv.cn0DbHz >= 32f
+            }
+            matchesConstellation && matchesQuick
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.Radar, contentDescription = null, tint = Color(0xFF00E5FF))
+                    Column {
+                        Text("Offline GNSS Sky Radar", style = MaterialTheme.typography.titleMedium, color = Color(0xFF00E5FF))
+                        val uniqueFiltered = filteredSatellites.distinctBy { it.constellation to it.svid }.size
+                        Text(
+                            "SVs: $uniqueFiltered uniq (${filteredSatellites.size} sig) • Fix: ${filteredSatellites.count { it.usedInFix }} • ≥32 dB-Hz: ${filteredSatellites.count { it.cn0DbHz >= 32f }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.alpha(if (filteredSatellites.isNotEmpty()) 1f else 0.35f)) {
+                        CopyStatusIcon(
+                            copied = copied,
+                            desc = "Copy GNSS Radar",
+                            onClick = { if (filteredSatellites.isNotEmpty()) onCopy() }
+                        )
+                    }
+                    OutlinedButton(onClick = onResetAlerts) { Text("Reset Alerts") }
+                    Button(onClick = onToggleListen) { Text(if (snapshot.active) "Stop" else "Listen") }
+                }
+            }
+
+            if (snapshot.permissionMissing) {
+                Text(
+                    "ACCESS_FINE_LOCATION is required for offline GNSS sky-radar callbacks.",
+                    color = Color(0xFFFF5252),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            GnssConstellationFilterBar(
+                snapshot = snapshot,
+                constellations = constellations,
+                selectedConstellation = selectedConstellation,
+                onSelectConstellation = onSelectConstellation,
+                quickFilter = quickFilter,
+                onSelectQuickFilter = onSelectQuickFilter
+            )
 
             var zoom by rememberSaveable { mutableFloatStateOf(1f) }
             var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -1367,7 +1387,7 @@ fun GnssConstellationFilterBar(
                 } ?: snapshot.lostSatellites
             }
 
-            if (filteredLost.isNotEmpty()) {
+            if (filteredLost.isNotEmpty() && (quickFilter == GnssQuickFilter.ALL || quickFilter == GnssQuickFilter.LOST)) {
                 HorizontalDivider()
                 Text(
                     "Lost History (${filteredLost.size}) — returns to active on re-sight",
@@ -2414,7 +2434,8 @@ fun GnssRadarScreen(modifier: Modifier = Modifier) {
     val radarSnapshot by GnssRadarTracker.snapshot.collectAsState()
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     var selectedConstellation by rememberSaveable { mutableStateOf<String?>(null) }
-
+    var quickFilter by rememberSaveable { mutableStateOf(GnssQuickFilter.ALL) }
+    
     LaunchedEffect(Unit) {
         if (!radarSnapshot.active) {
             GnssRadarTracker.start(context)
@@ -2442,6 +2463,8 @@ fun GnssRadarScreen(modifier: Modifier = Modifier) {
             copiedKeys = copiedKeys,
             selectedConstellation = selectedConstellation,
             onSelectConstellation = { selectedConstellation = it },
+            quickFilter = quickFilter,
+            onSelectQuickFilter = { quickFilter = it },
             onToggleListen = {
                 if (radarSnapshot.active) GnssRadarTracker.stop() else GnssRadarTracker.start(context)
             },

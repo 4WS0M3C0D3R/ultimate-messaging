@@ -194,11 +194,7 @@ object GnssRadarTracker {
                     } else {
                         null
                     }
-                    val snrDb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && status.hasSnrDb(i)) {
-                        status.getSnrDb(i)
-                    } else {
-                        null
-                    }
+                    val snrDb: Float? = null
                     val freqMhz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && status.hasCarrierFrequencyHz(i)) {
                         status.getCarrierFrequencyHz(i) / 1_000_000f
                     } else {
