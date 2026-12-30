@@ -1,10 +1,10 @@
 package com.ultimate.messaging.privileged
 
-import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.core.app.RemoteInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +27,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
             EXTRA_CONNECT_PORT,
             WirelessAdbClient.loadConfig(context).connectPort
         )
-        
+
         if (pin.length != 6 || host.isBlank() || port <= 0) {
             WirelessAdbPairingNotifier.showError(
                 context = context,
@@ -44,11 +44,11 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
 
         scope.launch {
             try {
-                // Wire this call to your existing ADB PAKE/SPAKE2 pairing client.
                 val ok = performWirelessAdbPair(
                     context = appContext,
                     host = host,
-                    port = port,
+                    pairingPort = port,
+                    connectPort = connectPort,
                     pairingCode = pin
                 )
                 launch(Dispatchers.Main) {
@@ -96,5 +96,6 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         const val KEY_PAIRING_PIN = "key_pairing_pin"
         const val EXTRA_HOST = "extra_host"
         const val EXTRA_PORT = "extra_port"
+        const val EXTRA_CONNECT_PORT = "extra_connect_port"
     }
 }

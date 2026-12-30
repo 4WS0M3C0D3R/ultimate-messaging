@@ -769,9 +769,16 @@ private fun LabHubScreen(
     labHidden: Boolean,
     specialSmsHidden: Boolean
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(context) {
+        PlmnDirectory.ensureLoaded(context)
+    }
     LaunchedEffect(labHidden, specialSmsHidden, subTab) {
-        if (subTab == 0 && labHidden && !specialSmsHidden) onSelectSubTab(1)
-        if (subTab == 1 && specialSmsHidden && !labHidden) onSelectSubTab(0)
+        when {
+            labHidden && specialSmsHidden && subTab != 2 -> onSelectSubTab(2)
+            subTab == 0 && labHidden && !specialSmsHidden -> onSelectSubTab(1)
+            subTab == 1 && specialSmsHidden && !labHidden -> onSelectSubTab(0)
+        }
     }
     val visibleSubTabs = buildList {
         if (!labHidden) add(0 to "Delivery Lab")

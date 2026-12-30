@@ -11,10 +11,13 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import com.ultimate.messaging.privileged.WirelessAdbPairingReceiver.EXTRA_CONNECT_PORT
 
 object WirelessAdbPairingNotifier {
     private const val CHANNEL_ID = "wireless_adb_pairing"
     private const val NOTIFICATION_ID = 4192
+    private const val PREFS_NAME = "wireless_adb_pairing_prefs"
+    private const val KEY_KEEP_PAIRED_NOTIFICATION = "keep_paired_notification"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -43,7 +46,7 @@ object WirelessAdbPairingNotifier {
             action = WirelessAdbPairingReceiver.ACTION_PAIR_REPLY
             putExtra(WirelessAdbPairingReceiver.EXTRA_HOST, host)
             putExtra(WirelessAdbPairingReceiver.EXTRA_PORT, port)
-            putExtra(WirelessAdbPairingReceiver.EXTRA_CONNECT_PORT, connectPort)
+            putExtra(EXTRA_CONNECT_PORT, connectPort)
         }
 
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -51,7 +54,7 @@ object WirelessAdbPairingNotifier {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-      
+
         val replyPendingIntent = PendingIntent.getBroadcast(
             context,
             NOTIFICATION_ID,
@@ -113,9 +116,6 @@ object WirelessAdbPairingNotifier {
         context.getSystemService(NotificationManager::class.java)
             ?.notify(NOTIFICATION_ID + 1, notification)
     }
-
-    private const val PREFS_NAME = "wireless_adb_pairing_prefs"
-    private const val KEY_KEEP_PAIRED_NOTIFICATION = "keep_paired_notification"
 
     fun isKeepPairedNotificationEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

@@ -25,10 +25,17 @@ data class GnssFixTelemetry(
     val altitudeMeters: Double?,
     val mslAltitudeMeters: Double?,
     val speedMps: Float?,
+    val speedAccuracyMps: Float? = null,
     val bearingDeg: Float?,
+    val bearingAccuracyDeg: Float? = null,
     val horizontalAccuracyM: Float?,
     val verticalAccuracyM: Float?,
     val fixTimeMs: Long
+)
+
+data class GnssHardwareInfo(
+    val modelName: String? = null,
+    val yearOfHardware: Int = 0
 )
 
 data class GnssSatelliteBlip(
@@ -62,7 +69,8 @@ data class GnssRadarSnapshot(
     val strongLockCount: Int = 0,
     val constellationCounts: Map<String, Int> = emptyMap(),
     val lastAlertSummary: String? = null,
-    val lastFix: GnssFixTelemetry? = null
+    val lastFix: GnssFixTelemetry? = null,
+    val hardwareInfo: GnssHardwareInfo? = null
 )
 
 object GnssRadarTracker {
@@ -100,7 +108,13 @@ object GnssRadarTracker {
                 altitudeMeters = if (location.hasAltitude()) location.altitude else null,
                 mslAltitudeMeters = mslAlt,
                 speedMps = if (location.hasSpeed()) location.speed else null,
+                speedAccuracyMps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasSpeedAccuracy()) {
+                    location.speedAccuracyMetersPerSecond
+                } else null,
                 bearingDeg = if (location.hasBearing()) location.bearing else null,
+                bearingAccuracyDeg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasBearingAccuracy()) {
+                    location.bearingAccuracyDegrees
+                } else null,
                 horizontalAccuracyM = if (location.hasAccuracy()) location.accuracy else null,
                 verticalAccuracyM = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasVerticalAccuracy()) {
                     location.verticalAccuracyMeters
@@ -139,11 +153,29 @@ object GnssRadarTracker {
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return
         locationManager = lm
 
+        val hwInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            GnssHardwareInfo(
+                modelName = runCatching { lm.gnssHardwareModelName }.getOrNull(),
+                yearOfHardware = runCatching { lm.gnssYearOfHardware }.getOrDefault(0)
+            )
+        } else {
+            null
+        }
+        _snapshot.value = _snapshot.value.copy(hardwareInfo = hwInfo)
+
         val cb = object : GnssStatus.Callback() {
             override fun onSatelliteStatusChanged(status: GnssStatus) {
                 val count = status.satelliteCount
                 val blips = ArrayList<GnssSatelliteBlip>(count)
-                val counts = LinkedHashMap<String, Int>()
+                val counts = linkedMapOf(
+                    "GPS" to 0,
+                    "GLO" to 0,
+                    "GAL" to 0,
+                    "BDS" to 0,
+                    "NavIC" to 0,
+                    "QZSS" to 0,
+                    "SBAS" to 0
+                )
                 var usedCount = 0
                 var strongCount = 0
 

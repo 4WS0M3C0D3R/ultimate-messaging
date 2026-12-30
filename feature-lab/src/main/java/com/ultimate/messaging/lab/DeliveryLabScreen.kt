@@ -675,13 +675,8 @@ private fun CardTimestamp(timestampMs: Long) {
     )
 }
 
-private fun plmnLabel(plmn: String): String = when (plmn) {
-    "404-10" -> "Vi India (404-10)"
-    "404-45", "405-854" -> "Airtel India ($plmn)"
-    "405-869", "405-874" -> "Jio India ($plmn)"
-    "404-80" -> "BSNL India (404-80)"
-    else -> plmn
-}
+private fun plmnLabel(plmn: String, fallbackOperatorName: String? = null): String =
+    PlmnDirectory.label(plmn, fallbackOperatorName)
 
 private fun bandLabel(band: String): String = when (band) {
     "B1" -> "B1 (2100 MHz)"
@@ -940,32 +935,96 @@ private fun OfflineGnssRadarCard(
                 )
             }
 
-            if (snapshot.constellationCounts.isNotEmpty() || selectedConstellation != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = selectedConstellation == null,
-                        onClick = { onSelectConstellation(null) },
-                        label = { Text("ALL (${snapshot.satellites.size})") }
+            enum class GnssQuickFilter {
+    ALL,
+    FIX,
+    STRONG_32,
+    LOST
+}
+
+@Composable
+fun GnssConstellationFilterBar(
+    snapshot: GnssRadarSnapshot,
+    constellations: List<String>,
+    selectedConstellation: String?,
+    onSelectConstellation: (String?) -> Unit,
+    quickFilter: GnssQuickFilter,
+    onSelectQuickFilter: (GnssQuickFilter) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val allLabels = remember(constellations, snapshot.constellationCounts.keys) {
+        (constellations + snapshot.constellationCounts.keys).distinct()
+    }
+
+    if (snapshot.constellationCounts.isNotEmpty() || selectedConstellation != null || quickFilter != GnssQuickFilter.ALL) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = selectedConstellation == null && quickFilter == GnssQuickFilter.ALL,
+                onClick = {
+                    onSelectConstellation(null)
+                    onSelectQuickFilter(GnssQuickFilter.ALL)
+                },
+                label = { Text("ALL (${snapshot.satellites.size})") }
+            )
+
+            FilterChip(
+                selected = quickFilter == GnssQuickFilter.FIX,
+                onClick = {
+                    onSelectQuickFilter(
+                        if (quickFilter == GnssQuickFilter.FIX) GnssQuickFilter.ALL else GnssQuickFilter.FIX
                     )
-                    constellations.forEach { label ->
-                        val cnt = snapshot.constellationCounts[label] ?: 0
-                        val color = constellationColor(label)
-                        FilterChip(
-                            selected = selectedConstellation == label,
-                            onClick = { onSelectConstellation(if (selectedConstellation == label) null else label) },
-                            label = { Text("$label:$cnt") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = color.copy(alpha = 0.22f),
-                                selectedLabelColor = color
-                            )
+                },
+                label = { Text("FIX:${snapshot.usedInFixCount}") }
+            )
+
+            FilterChip(
+                selected = quickFilter == GnssQuickFilter.STRONG_32,
+                onClick = {
+                    onSelectQuickFilter(
+                        if (quickFilter == GnssQuickFilter.STRONG_32) GnssQuickFilter.ALL else GnssQuickFilter.STRONG_32
+                    )
+                },
+                label = { Text("≥32:${snapshot.strongLockCount}") }
+            )
+
+            if (snapshot.lostSatellites.isNotEmpty() || quickFilter == GnssQuickFilter.LOST) {
+                FilterChip(
+                    selected = quickFilter == GnssQuickFilter.LOST,
+                    onClick = {
+                        onSelectQuickFilter(
+                            if (quickFilter == GnssQuickFilter.LOST) GnssQuickFilter.ALL else GnssQuickFilter.LOST
                         )
-                    }
+                    },
+                    label = { Text("LOST:${snapshot.lostSatellites.size}") }
+                )
+            }
+
+            allLabels.forEach { label ->
+                key(label) {
+                    val cnt = snapshot.constellationCounts[label] ?: 0
+                    val color = constellationColor(label)
+                    FilterChip(
+                        selected = selectedConstellation == label,
+                        onClick = {
+                            onSelectConstellation(if (selectedConstellation == label) null else label)
+                        },
+                        label = { Text("$label:$cnt") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = color.copy(alpha = 0.22f),
+                            selectedLabelColor = color
+                        )
+                    )
                 }
             }
+        }
+    }
+}
 
             var zoom by rememberSaveable { mutableFloatStateOf(1f) }
             var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -991,14 +1050,27 @@ private fun OfflineGnssRadarCard(
                 }
             }
 
+            snapshot.hardwareInfo?.let { hw ->
+                val yearPart = if (hw.yearOfHardware > 0) " (${hw.yearOfHardware})" else ""
+                if (!hw.modelName.isNullOrBlank() || hw.yearOfHardware > 0) {
+                    Text(
+                        "Chipset: ${hw.modelName ?: "GNSS"}$yearPart",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color(0xFF90A4AE)
+                    )
+                }
+            }
+
             snapshot.lastFix?.let { fix ->
                 val altText = fix.mslAltitudeMeters?.let { "MSL ${"%.1f".format(it)}m" }
                     ?: fix.altitudeMeters?.let { "HAE ${"%.1f".format(it)}m" }
                     ?: "alt —"
                 val vAcc = fix.verticalAccuracyM?.let { "±${"%.1f".format(it)}m" } ?: "—"
                 val hAcc = fix.horizontalAccuracyM?.let { "±${"%.1f".format(it)}m" } ?: "—"
+                val spdAcc = fix.speedAccuracyMps?.let { "±${"%.1f".format(it)}m/s" } ?: ""
                 Text(
-                    "Fix (${fix.provider}): ${"%.5f".format(fix.latitude)}, ${"%.5f".format(fix.longitude)} • $altText • H:$hAcc V:$vAcc",
+                    "Fix (${fix.provider}): ${"%.5f".format(fix.latitude)}, ${"%.5f".format(fix.longitude)} • $altText • H:$hAcc V:$vAcc $spdAcc",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = Color(0xFF64B5F6)
@@ -1091,15 +1163,47 @@ private fun OfflineGnssRadarCard(
                     )
                     
                     if (globeMode) {
-                        // Offline graticule centered on device lat/lon (approximate visualization)
-                        val latRad = Math.toRadians((snapshot.lastFix?.latitude ?: 28.4).coerceIn(-80.0, 80.0))
-                        val eqScale = cos(latRad).toFloat().coerceIn(0.25f, 1f)
-                        drawOval(
-                            color = Color(0xFF2E6F95).copy(alpha = 0.45f),
-                            topLeft = Offset(center.x - radius * eqScale, center.y - radius),
-                            size = androidx.compose.ui.geometry.Size(radius * 2f * eqScale, radius * 2f),
-                            style = Stroke(width = 1.dp.toPx())
-                        )
+                        val fixLat = (snapshot.lastFix?.latitude ?: 28.4).coerceIn(-80.0, 80.0)
+                        val fixLon = (snapshot.lastFix?.longitude ?: 77.3).coerceIn(-180.0, 180.0)
+                        val latRad = Math.toRadians(fixLat)
+                        val graticuleColor = Color(0xFF2E6F95).copy(alpha = 0.42f)
+
+                        // Outer limb
+                        drawCircle(graticuleColor, radius, center, style = Stroke(width = 1.2.dp.toPx()))
+
+                        // Parallels shifted by latitude
+                        listOf(-60.0, -30.0, 0.0, 30.0, 60.0).forEach { latDeg ->
+                            val deltaLatRad = Math.toRadians(latDeg - fixLat)
+                            val yOffset = (-sin(deltaLatRad) * radius).toFloat()
+                            val latScale = cos(Math.toRadians(latDeg)).toFloat().coerceIn(0.2f, 1f)
+                            if (kotlin.math.abs(yOffset) < radius) {
+                                val chordW = sqrt((radius * radius - yOffset * yOffset).coerceAtLeast(0f)) * latScale
+                                drawLine(
+                                    color = graticuleColor,
+                                    start = Offset(center.x - chordW, center.y + yOffset),
+                                    end = Offset(center.x + chordW, center.y + yOffset),
+                                    strokeWidth = 0.9.dp.toPx()
+                                )
+                            }
+                        }
+
+                        // Meridians rotated by longitude relative to fixLon
+                        for (lonDeg in -150..180 step 30) {
+                            val dLonRad = Math.toRadians((lonDeg - fixLon))
+                            val xScale = (sin(dLonRad) * cos(latRad)).toFloat().coerceIn(-1f, 1f)
+                            drawOval(
+                                color = graticuleColor,
+                                topLeft = Offset(
+                                    center.x - radius * kotlin.math.abs(xScale).coerceAtLeast(0.08f),
+                                    center.y - radius
+                                ),
+                                size = androidx.compose.ui.geometry.Size(
+                                    radius * 2f * kotlin.math.abs(xScale).coerceAtLeast(0.08f),
+                                    radius * 2f
+                                ),
+                                style = Stroke(width = 0.85.dp.toPx())
+                            )
+                        }
                     }
 
                     filteredSatellites.forEach { sv ->
