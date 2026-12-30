@@ -11,12 +11,14 @@ object CallLogImporter {
         val result = mutableListOf<CallTelemetryRecord>()
         val projection = arrayOf(
             CallLog.Calls.NUMBER,
+            CallLog.Calls.CACHED_NAME,
             CallLog.Calls.TYPE,
             CallLog.Calls.DATE,
             CallLog.Calls.DURATION,
             CallLog.Calls.NUMBER_PRESENTATION,
             CallLog.Calls.FEATURES,
-            CallLog.Calls.PHONE_ACCOUNT_ID
+            CallLog.Calls.PHONE_ACCOUNT_ID,
+            CallLog.Calls.VIA_NUMBER
         )
         return try {
             context.contentResolver.query(
@@ -63,6 +65,18 @@ object CallLogImporter {
                         //if ((featMask and CallLog.Calls.FEATURES_VOLTE) != 0) add("VOLTE")
                     }
 
+                    val idxName = c.getColumnIndex(CallLog.Calls.CACHED_NAME)
+                    val idxAcct = c.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID)
+                    val idxVia = c.getColumnIndex(CallLog.Calls.VIA_NUMBER)
+                    val cachedName = if (idxName >= 0) c.getString(idxName).orEmpty() else ""
+                    val accountId = if (idxAcct >= 0) c.getString(idxAcct).orEmpty() else ""
+                    val viaNumber = if (idxVia >= 0) c.getString(idxVia).orEmpty() else ""
+                    val metaLabel = listOfNotNull(
+                        cachedName.takeIf { it.isNotBlank() },
+                        viaNumber.takeIf { it.isNotBlank() }?.let { "via $it" },
+                        accountId.takeIf { it.isNotBlank() }?.let { "acct:$it" }
+                    ).joinToString(" • ")
+
                     result.add(
                         CallTelemetryRecord(
                             id = 0L,
@@ -71,6 +85,7 @@ object CallLogImporter {
                             handle = number.ifBlank { "RESTRICTED" },
                             normalizedNumber = number.replace(Regex("[^+0-9]"), ""),
                             presentation = presentation,
+                            carrierName = metaLabel,
                             features = features,
                             timing = CallTiming(
                                 initiatedMs = dateMs,

@@ -71,6 +71,15 @@ private fun directionColor(dir: CallDirection): Color = when (dir) {
     else -> Color(0xFFFFCA28)
 }
 
+private fun rfMetricColor(cell: CellTowerSnapshot, defaultColor: Color): Color {
+    val dbm = cell.rsrpOrDbm ?: return defaultColor
+    return when {
+        dbm >= -95 -> Color(0xFF00E676)
+        dbm >= -110 -> Color(0xFFFFCA28)
+        else -> Color(0xFFFF5252)
+    }
+}
+
 @Composable
 private fun CallPill(text: String, color: Color) {
     Box(
@@ -201,7 +210,10 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
 
             OutlinedButton(onClick = {
                 val rf = LocalRfCollector.captureSnapshot(context, "LIVE")
-                val trace = PrivilegedRadioParser.captureRadioTraceViaRoot()
+                val radioLines = PrivilegedRadioParser.captureRadioTraceViaRoot()
+                val telecomLines = PrivilegedRadioParser.captureDumpsysTelecomViaRoot(30)
+                    .map { "[TELECOM] $it" }
+                val combinedTrace = radioLines + telecomLines
                 CallCaptureStore.addRecord(
                     CallTelemetryRecord(
                         id = 0L,
@@ -211,10 +223,14 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
                         normalizedNumber = "",
                         timing = CallTiming(initiatedMs = System.currentTimeMillis()),
                         rfSnapshots = rf,
-                        radioTraceLines = trace
+                        radioTraceLines = combinedTrace
                     )
                 )
-                Toast.makeText(context, "Captured ${rf.size} cell(s), ${trace.size} log lines", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    "Captured ${rf.size} cell(s), ${combinedTrace.size} log lines",
+                    Toast.LENGTH_SHORT
+                ).show()
             }) { Text("Snapshot RF") }
 
             OutlinedButton(onClick = { showTraceDialog = true }) { Text("Trace") }
@@ -224,10 +240,11 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
                 onClick = {
                     val out = when (exportFormat) {
                         CallExportFormat.TSV -> buildString {
-                            appendLine("ID\tSource\tDirection\tHandle\tCause\tRF_Count\tPrimary_Tower_Key")
+                            appendLine("ID\tSource\tDirection\tHandle\tMeta\tTalkSec\tCause\tRF_Count\tPrimary_Tower_Key\tRSRP_dBm\tSINR")
                             filtered.forEach { r ->
-                                val key = r.rfSnapshots.firstOrNull()?.towerKey.orEmpty()
-                                appendLine("${r.id}\t${r.source}\t${r.direction}\t${r.handle}\t${r.disconnectCause?.rawCode.orEmpty()}\t${r.rfSnapshots.size}\t$key")
+                                val top = r.rfSnapshots.firstOrNull()
+                                val talkSec = r.timing.talkDurationMs?.div(1000) ?: 0L
+                                appendLine("${r.id}\t${r.source}\t${r.direction}\t${r.handle}\t${r.carrierName}\t${talkSec}\t${r.disconnectCause?.rawCode.orEmpty()}\t${r.rfSnapshots.size}\t${top?.towerKey.orEmpty()}\t${top?.rsrpOrDbm ?: ""}\t${top?.sinrDb ?: top?.sinrOrCqi ?: ""}")
                             }
                         }
                         CallExportFormat.JSON -> filtered.joinToString(prefix = "[\n", postfix = "\n]", separator = ",\n") { r ->
@@ -305,8 +322,31 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
 
                     AnimatedVisibility(visible = isExpanded) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            rec.timing.talkDurationMs?.let { dur ->
-                                Text("Talk Duration: ${dur / 1000}s", style = MaterialTheme.typography.bodySmall)
+                            if (rec.carrierName.isNotBlank()) {
+                                Text(
+                                    "Meta: ${rec.carrierName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            rec.timing.initiatedMs?.let { ts ->
+                                val fmt = java.text.DateFormat.getDateTimeInstance(
+                                    java.text.DateFormat.SHORT,
+                                    java.text.DateFormat.MEDIUM
+                                ).format(java.util.Date(ts))
+                                Text(
+                                    "Time: $fmt",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            val timings = buildList {
+                                rec.timing.postDialDelayMs?.let { add("PDD: ${it}ms") }
+                                rec.timing.ringToAnswerMs?.let { add("Ring→Ans: ${it}ms") }
+                                rec.timing.talkDurationMs?.let { add("Talk: ${it / 1000}s") }
+                            }
+                            if (timings.isNotEmpty()) {
+                                Text(timings.joinToString(" • "), style = MaterialTheme.typography.bodySmall, color = tint)
                             }
                             rec.disconnectCause?.let { c ->
                                 HorizontalDivider()
@@ -349,9 +389,11 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = if (cell.isRegistered) Color(0xFF00E676) else MaterialTheme.colorScheme.onSurface
                                                     )
+                                                    val baseMetricColor = if (cell.isRegistered) Color(0xFF00E676) else MaterialTheme.colorScheme.onSurfaceVariant
                                                     Text(
-                                                        "RSRP/dBm: ${cell.rsrpOrDbm ?: "—"} | RSRQ: ${cell.rsrq ?: "—"} | ARFCN: ${cell.arfcn.ifBlank { "—" }} | TA: ${cell.timingAdvance ?: "—"}",
-                                                        style = MaterialTheme.typography.labelSmall
+                                                        "RSRP/dBm: ${cell.rsrpOrDbm ?: "—"} | RSRQ: ${cell.rsrq ?: "—"} | SINR/CQI: ${cell.sinrDb ?: cell.sinrOrCqi ?: "—"} | Bars: ${cell.levelBars ?: "—"} | ARFCN: ${cell.arfcn.ifBlank { "—" }} | TA: ${cell.timingAdvance ?: "—"}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = rfMetricColor(cell, baseMetricColor)
                                                     )
                                                 }
                                                 IconButton(

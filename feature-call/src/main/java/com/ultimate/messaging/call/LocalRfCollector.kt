@@ -92,6 +92,7 @@ object LocalRfCollector {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
                 val id = info.cellIdentity as CellIdentityNr
                 val sig = info.cellSignalStrength as android.telephony.CellSignalStrengthNr
+                val sinr = sig.ssSinr.takeIf { it != CellInfo.UNAVAILABLE }
                 CellTowerSnapshot(
                     stage = stage,
                     timestampMs = timestampMs,
@@ -105,7 +106,9 @@ object LocalRfCollector {
                     arfcn = id.nrarfcn.takeIf { it != CellInfo.UNAVAILABLE }?.toString().orEmpty(),
                     rsrpOrDbm = sig.ssRsrp.takeIf { it != CellInfo.UNAVAILABLE } ?: sig.dbm,
                     rsrq = sig.ssRsrq.takeIf { it != CellInfo.UNAVAILABLE },
-                    sinrOrCqi = sig.ssSinr.takeIf { it != CellInfo.UNAVAILABLE }
+                    sinrOrCqi = sinr,
+                    sinrDb = sinr,
+                    levelBars = sig.level
                 )
             }
             is CellInfoGsm -> {

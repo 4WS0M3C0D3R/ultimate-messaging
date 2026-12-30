@@ -19,6 +19,8 @@ data class CellTowerSnapshot(
     val rsrpOrDbm: Int? = null,
     val rsrq: Int? = null,
     val sinrOrCqi: Int? = null,
+    val sinrDb: Int? = null,
+    val levelBars: Int? = null,
     val timingAdvance: Int? = null
 ) {
     val towerKey: String
