@@ -3,6 +3,12 @@ package com.ultimate.messaging.security
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
+import android.view.Window
+import android.view.WindowManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -336,25 +342,25 @@ object SecurityManager {
         chunked(2).filter { it.length == 2 }.map { it.toInt(16).toByte() }.toByteArray()
 }
 
-@androidx.compose.runtime.Composable
+@Composable
 fun DialogSecureEffect(secure: Boolean) {
-    val view = androidx.compose.ui.platform.LocalView.current
-    androidx.compose.runtime.DisposableEffect(view, secure) {
-        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-        val prevFlags = window?.attributes?.flags
-        if (window != null) {
+    val view = LocalView.current
+    DisposableEffect(view, secure) {
+        val dialogWindow: Window? = (view.parent as? DialogWindowProvider)?.window
+        val prevFlags: Int? = dialogWindow?.attributes?.flags
+        if (dialogWindow != null) {
             if (secure) {
-                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             } else {
-                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
         onDispose {
-            if (window != null && prevFlags != null) {
-                if (prevFlags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0) {
-                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            if (dialogWindow != null && prevFlags != null) {
+                if ((prevFlags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                    dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
-                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
         }
