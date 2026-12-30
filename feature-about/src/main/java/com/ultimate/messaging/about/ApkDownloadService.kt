@@ -7,6 +7,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -43,13 +47,21 @@ class ApkDownloadService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var currentJob: Job? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        registerNetworkCallback()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
                 currentJob?.cancel()
+                cleanupPartialFiles()
                 _status.value = DownloadStatus(
                     phase = DownloadPhase.IDLE,
                     message = "Download cancelled"
@@ -109,6 +121,20 @@ class ApkDownloadService : Service() {
                         releaseTag = tag,
                         assetName = assetName,
                         launchInstaller = false,
+                        respectPolicy = respectPolicy,
+                        onStatusMessage = { msg ->
+                            val current = _status.value
+                            _status.value = current.copy(
+                                phase = DownloadPhase.DOWNLOADING,
+                                message = msg
+                            )
+                            updateNotification(
+                                title = "Downloading $tag",
+                                text = msg,
+                                progress = current.progress,
+                                indeterminate = false
+                            )
+                        },
                         onProgress = { pct, bps ->
                             val speed = formatSpeed(bps)
                             _status.value = DownloadStatus(
@@ -116,12 +142,12 @@ class ApkDownloadService : Service() {
                                 progress = pct,
                                 speedText = speed,
                                 tag = tag,
-                                message = "Downloading $tag: $pct% ($speed)",
+                                message = "Downloading $tag: $pct\% ($speed)",
                                 forDowngrade = forDowngrade
                             )
                             updateNotification(
                                 title = "Downloading $tag",
-                                text = "Downloading APK: $pct% • $speed",
+                                text = "Downloading APK: $pct\% •$speed",
                                 progress = pct,
                                 indeterminate = false
                             )
@@ -194,9 +220,70 @@ class ApkDownloadService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
         currentJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (_status.value.phase == DownloadPhase.DOWNLOADING) {
+                    updateNotification(
+                        title = "Downloading ${_status.value.tag.ifBlank { "release" }}",
+                        text = "Network restored — resuming download",
+                        progress = _status.value.progress,
+                        indeterminate = false
+                    )
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (_status.value.phase == DownloadPhase.DOWNLOADING) {
+                    val pausedMsg = "Network lost — waiting to resume"
+                    _status.value = _status.value.copy(message = pausedMsg)
+                    updateNotification(
+                        title = "Downloading ${_status.value.tag.ifBlank { "release" }}",
+                        text = pausedMsg,
+                        progress = _status.value.progress,
+                        indeterminate = false
+                    )
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (_status.value.phase == DownloadPhase.DOWNLOADING &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                ) {
+                    updateNotification(
+                        title = "Downloading ${_status.value.tag.ifBlank { "release" }}",
+                        text = _status.value.message.ifBlank { "Downloading APK..." },
+                        progress = _status.value.progress,
+                        indeterminate = false
+                    )
+                }
+            }
+        }
+        networkCallback = cb
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { cm.registerNetworkCallback(req, cb) }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cm = connectivityManager ?: return
+        val cb = networkCallback ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+        networkCallback = null
+    }
+
+    private fun cleanupPartialFiles() {
+        val updatesDir = File(cacheDir, "updates")
+        updatesDir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
     }
 
     private fun formatSpeed(bytesPerSec: Long): String = when {
@@ -255,6 +342,7 @@ class ApkDownloadService : Service() {
         private const val EXTRA_LAUNCH_INSTALLER = "extra_launch_installer"
         private const val EXTRA_FOR_DOWNGRADE = "extra_for_downgrade"
         private const val EXTRA_RESPECT_POLICY = "extra_respect_policy"
+
         private val _status = MutableStateFlow(DownloadStatus())
         val status: StateFlow<DownloadStatus> = _status.asStateFlow()
 
@@ -264,7 +352,8 @@ class ApkDownloadService : Service() {
             releaseTag: String,
             assetName: String,
             launchInstaller: Boolean = true,
-            forDowngrade: Boolean = false
+            forDowngrade: Boolean = false,
+            respectPolicy: Boolean = false
         ) {
             val intent = Intent(context, ApkDownloadService::class.java).apply {
                 action = ACTION_START
@@ -273,6 +362,7 @@ class ApkDownloadService : Service() {
                 putExtra(EXTRA_ASSET_NAME, assetName)
                 putExtra(EXTRA_LAUNCH_INSTALLER, launchInstaller)
                 putExtra(EXTRA_FOR_DOWNGRADE, forDowngrade)
+                putExtra(EXTRA_RESPECT_POLICY, respectPolicy)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

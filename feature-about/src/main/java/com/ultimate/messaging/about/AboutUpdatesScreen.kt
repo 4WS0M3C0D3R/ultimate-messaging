@@ -1,6 +1,5 @@
 package com.ultimate.messaging.about
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,22 +48,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import com.ultimate.messaging.pdu.FeatureStealthPrefs
+import com.ultimate.messaging.pdu.StealthTarget
 import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.security.DialogSecureEffect
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
-import com.ultimate.messaging.pdu.FeatureStealthPrefs
-import com.ultimate.messaging.pdu.StealthTarget
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -104,7 +100,7 @@ fun AboutUpdatesScreen(
     }
 
     fun formatInterval(minutes: Int): String = when {
-        minutes < 60 -> "${minutes} min"
+        minutes < 60 -> "$minutes min"
         minutes % 60 == 0 -> "${minutes / 60} hr"
         else -> "${minutes / 60} hr${minutes % 60} min"
     }
@@ -119,6 +115,13 @@ fun AboutUpdatesScreen(
         AutoUpdatePrefs.setNetworkPolicy(context, next)
         if (autoCheck15m) {
             UpdateCheckWorker.syncSchedule(context, repoSlug, true)
+        }
+        if (isDownloading && !UpdateNotifier.isNetworkAllowed(context, next)) {
+            Toast.makeText(
+                context,
+                "Download will pause until ${next.label} is available",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -136,7 +139,7 @@ fun AboutUpdatesScreen(
         val relClean = rel.tagName.removePrefix("v").trim()
         when {
             relClean == currentClean -> "Current"
-            GitHubReleaseUpdater.compareSemverDesc(rel.tagName, "v$currentClean") < 0 -> "Upgrade"
+            AutoUpdatePrefs.isNewerRelease(currentClean, rel.tagName) -> "Upgrade"
             else -> "Downgrade"
         }
     }
@@ -195,7 +198,8 @@ fun AboutUpdatesScreen(
                         releaseTag = target.tagName,
                         assetName = target.apkAssetName,
                         launchInstaller = false,
-                        forDowngrade = true
+                        forDowngrade = true,
+                        respectPolicy = false
                     )
                 }) {
                     Text("Download & Uninstall")
@@ -252,7 +256,7 @@ fun AboutUpdatesScreen(
 
                         if (fetched.isNotEmpty()) {
                             val newerRelease = fetched.firstOrNull {
-                                GitHubReleaseUpdater.compareSemverDesc(it.tagName, "v$currentClean") < 0
+                                AutoUpdatePrefs.isNewerRelease(currentClean, it.tagName)
                             }
                             if (newerRelease != null) {
                                 updateState = UpdateState.UPDATE_AVAILABLE
@@ -282,7 +286,8 @@ fun AboutUpdatesScreen(
         }
 
         val statusLine = when (downloadStatus.phase) {
-            DownloadPhase.DOWNLOADING -> "Downloading APK: ${downloadStatus.progress}%"
+            DownloadPhase.DOWNLOADING ->
+                downloadStatus.message.ifBlank { "Downloading APK: ${downloadStatus.progress}%" }
             DownloadPhase.INSTALLING, DownloadPhase.READY_FOR_INSTALL, DownloadPhase.FAILED ->
                 downloadStatus.message.ifBlank { updateMessage }
             DownloadPhase.IDLE -> updateMessage
@@ -406,7 +411,7 @@ fun AboutUpdatesScreen(
                         val relClean = rel.tagName.removePrefix("v").trim()
                         val tagKind = when {
                             relClean == currentClean -> "Current"
-                            GitHubReleaseUpdater.compareSemverDesc(rel.tagName, "v$currentClean") < 0 -> "Upgrade"
+                            AutoUpdatePrefs.isNewerRelease(currentClean, rel.tagName) -> "Upgrade"
                             else -> "Downgrade"
                         }
                         DropdownMenuItem(
@@ -463,7 +468,8 @@ fun AboutUpdatesScreen(
                         releaseTag = active.tagName,
                         assetName = active.apkAssetName,
                         launchInstaller = true,
-                        forDowngrade = false
+                        forDowngrade = false,
+                        respectPolicy = false
                     )
                 }
             ) {
