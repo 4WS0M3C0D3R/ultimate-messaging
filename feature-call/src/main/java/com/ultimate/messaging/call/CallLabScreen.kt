@@ -44,7 +44,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,6 +107,7 @@ private fun CallPill(text: String, color: Color) {
 @Composable
 fun CallLabScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val records by CallCaptureStore.records.collectAsState()
     var filter by remember { mutableStateOf(CallLabFilter.ALL) }
     val netCtx = remember(records.size) { LocalRfCollector.captureNetworkContext(context) }
@@ -211,9 +216,12 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
             }) { Text("Sync CallLog") }
 
             OutlinedButton(onClick = {
-                scope.launch(Dispatchers.IO) {
-                    val rf = LocalRfCollector.captureSnapshot(context, "LIVE")
-                    val combinedTrace = PrivilegedRadioParser.captureIncomingCallTrace(context, 120)
+                scope.launch {
+                    val (rf, combinedTrace) = withContext(Dispatchers.IO) {
+                        val snapshot = LocalRfCollector.captureSnapshot(context, "LIVE")
+                        val trace = PrivilegedRadioParser.captureIncomingCallTrace(context, 120)
+                        snapshot to trace
+                    }
                     CallCaptureStore.addRecord(
                         CallTelemetryRecord(
                             id = 0L,
@@ -226,15 +234,14 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
                             radioTraceLines = combinedTrace
                         )
                     )
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            context,
-                            "Captured ${rf.size} cell(s), ${combinedTrace.size} log lines",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    Toast.makeText(
+                        context,
+                        "Captured ${rf.size} cell(s), ${combinedTrace.size} log lines",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }) { Text("Snapshot RF") }
+
 
             OutlinedButton(onClick = { showTraceDialog = true }) { Text("Trace") }
 
