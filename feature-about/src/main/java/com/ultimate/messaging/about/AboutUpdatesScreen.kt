@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import com.ultimate.messaging.pdu.ThemePalette
+import com.ultimate.messaging.security.DialogSecureEffect
 import com.ultimate.messaging.security.LockMode
 import com.ultimate.messaging.security.SecurityManager
 import com.ultimate.messaging.pdu.FeatureStealthPrefs
