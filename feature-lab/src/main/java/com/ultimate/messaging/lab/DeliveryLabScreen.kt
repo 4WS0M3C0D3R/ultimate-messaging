@@ -1144,15 +1144,13 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
     val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
     val expandedSmscRows = remember { mutableStateMapOf<String, Boolean>() }
     var activeInfo by remember { mutableStateOf<PduFieldSpec?>(null) }
-    var protocol by remember { mutableStateOf(LabFeedProtocol.ALL) }
-    var filter by remember { mutableStateOf(LabFilter.ALL) }
-    var muteTowerHandovers by remember { mutableStateOf(false) }
-    var showRadarCard by remember { mutableStateOf(false) }
-    var selectedConstellation by remember { mutableStateOf<String?>(null) }
-    var exportFormat by remember { mutableStateOf(ExportFormat.TSV) }
-    var showHexInjector by remember { mutableStateOf(false) }
-    var hexInput by remember { mutableStateOf("") }
-    var hexDest by remember { mutableStateOf("+91") }
+    var protocol by rememberSaveable { mutableStateOf(LabFeedProtocol.ALL) }
+    var filter by rememberSaveable { mutableStateOf(LabFilter.ALL) }
+    var muteTowerHandovers by rememberSaveable { mutableStateOf(false) }
+    var exportFormat by rememberSaveable { mutableStateOf(ExportFormat.TSV) }
+    var showHexInjector by rememberSaveable { mutableStateOf(false) }
+    var hexInput by rememberSaveable { mutableStateOf("") }
+    var hexDest by rememberSaveable { mutableStateOf("+91") }
 
     LaunchedEffect(context) {
         BroadcastLogStore.init(context)
@@ -1348,37 +1346,6 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                     label = { Text(item.label) }
                 )
             }
-            FilterChip(
-                selected = showRadarCard,
-                onClick = {
-                    showRadarCard = !showRadarCard
-                    if (showRadarCard && !radarSnapshot.active) {
-                        GnssRadarTracker.start(context)
-                    }
-                },
-                label = { Text("GNSS Radar") }
-            )
-        }
-
-        AnimatedVisibility(visible = showRadarCard) {
-            OfflineGnssRadarCard(
-                snapshot = radarSnapshot,
-                copied = copiedKeys["gnss_radar_copy"] == true,
-                copiedKeys = copiedKeys,
-                selectedConstellation = selectedConstellation,
-                onSelectConstellation = { selectedConstellation = it },
-                onToggleListen = {
-                    if (radarSnapshot.active) GnssRadarTracker.stop() else GnssRadarTracker.start(context)
-                },
-                onResetAlerts = { GnssRadarTracker.resetAlertHistory() },
-                onCopy = {
-                    triggerCopy(
-                        "gnss_radar_copy",
-                        "GNSS Radar",
-                        formatGnssRadarTsv(radarSnapshot, selectedConstellation)
-                    )
-                }
-            )
         }
 
         Row(
@@ -2084,5 +2051,57 @@ fun DeliveryLabScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun GnssRadarScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val radarSnapshot by GnssRadarTracker.snapshot.collectAsState()
+    val copiedKeys = remember { mutableStateMapOf<String, Boolean>() }
+    var selectedConstellation by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (!radarSnapshot.active) {
+            GnssRadarTracker.start(context)
+        }
+    }
+
+    val activeCopyKey = copiedKeys.entries.firstOrNull { it.value }?.key
+    LaunchedEffect(activeCopyKey) {
+        if (activeCopyKey != null) {
+            delay(1800)
+            copiedKeys[activeCopyKey] = false
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        OfflineGnssRadarCard(
+            snapshot = radarSnapshot,
+            copied = copiedKeys["gnss_radar_copy"] == true,
+            copiedKeys = copiedKeys,
+            selectedConstellation = selectedConstellation,
+            onSelectConstellation = { selectedConstellation = it },
+            onToggleListen = {
+                if (radarSnapshot.active) GnssRadarTracker.stop() else GnssRadarTracker.start(context)
+            },
+            onResetAlerts = { GnssRadarTracker.resetAlertHistory() },
+            onCopy = {
+                if (copyWithToast(
+                        context,
+                        "GNSS Radar",
+                        formatGnssRadarTsv(radarSnapshot, selectedConstellation)
+                    )
+                ) {
+                    copiedKeys["gnss_radar_copy"] = true
+                }
+            }
+        )
     }
 }

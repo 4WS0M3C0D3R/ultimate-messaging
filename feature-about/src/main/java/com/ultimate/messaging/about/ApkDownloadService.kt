@@ -147,7 +147,7 @@ class ApkDownloadService : Service() {
                             )
                             updateNotification(
                                 title = "Downloading $tag",
-                                text = "Downloading APK: $pct% •$speed",
+                                text = "Downloading APK: $pct% • $speed",
                                 progress = pct,
                                 indeterminate = false
                             )
@@ -155,6 +155,12 @@ class ApkDownloadService : Service() {
                     )
 
                     result.onSuccess { apkFile ->
+                        // Keep only the newly downloaded APK; remove older APKs and stale .part files
+                        InAppUpdateInstaller.pruneUpdateCache(
+                            context = applicationContext,
+                            keepFile = apkFile,
+                            deletePartFiles = true
+                        )
                         if (forDowngrade) {
                             _status.value = DownloadStatus(
                                 phase = DownloadPhase.READY_FOR_INSTALL,
@@ -282,8 +288,11 @@ class ApkDownloadService : Service() {
     }
 
     private fun cleanupPartialFiles() {
-        val updatesDir = File(cacheDir, "updates")
-        updatesDir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
+        InAppUpdateInstaller.pruneUpdateCache(
+            context = applicationContext,
+            keepFile = null,
+            deletePartFiles = true
+        )
     }
 
     private fun formatSpeed(bytesPerSec: Long): String = when {

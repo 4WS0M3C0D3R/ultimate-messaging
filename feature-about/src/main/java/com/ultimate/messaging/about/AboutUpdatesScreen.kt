@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +94,21 @@ fun AboutUpdatesScreen(
     val isInstalling = downloadStatus.phase == DownloadPhase.INSTALLING
     val isTransferring = isDownloading || isInstalling
 
+    var cacheBytes by remember { mutableLongStateOf(InAppUpdateInstaller.getUpdateCacheSizeBytes(context)) }
+
+    LaunchedEffect(versionName, downloadStatus.phase) {
+        if (!isDownloading) {
+            val activeFile = downloadStatus.filePath?.let { File(it) }?.takeIf { it.exists() }
+            val keep = if (downloadStatus.phase == DownloadPhase.READY_FOR_INSTALL) activeFile else null
+            InAppUpdateInstaller.pruneUpdateCache(
+                context = context,
+                keepFile = keep,
+                installedVersionName = versionName,
+                deletePartFiles = !isDownloading
+            )
+            cacheBytes = InAppUpdateInstaller.getUpdateCacheSizeBytes(context)
+        }
+    }
     var autoCheck15m by remember { mutableStateOf(AutoUpdatePrefs.isEnabled(context)) }
     var lastCheckMs by remember { mutableLongStateOf(AutoUpdatePrefs.getLastCheckMs(context)) }
     var checkIntervalMinutes by remember {
@@ -484,6 +500,17 @@ fun AboutUpdatesScreen(
                     progress = { downloadStatus.progress / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        if (cacheBytes > 0L && !isDownloading) {
+            val cacheMb = String.format("%.1f MB", cacheBytes / 1_048_576.0)
+            OutlinedButton(onClick = {
+                val removed = InAppUpdateInstaller.clearAllUpdateCache(context)
+                cacheBytes = InAppUpdateInstaller.getUpdateCacheSizeBytes(context)
+                Toast.makeText(context, "Cleared $removed cached file(s)", Toast.LENGTH_SHORT).show()
+            }) {
+                Text("Clear Update Cache ($cacheMb)")
             }
         }
 

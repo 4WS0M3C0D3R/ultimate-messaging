@@ -67,6 +67,7 @@ import com.ultimate.messaging.about.UpdateNotifier
 import com.ultimate.messaging.about.DownloadPhase
 import com.ultimate.messaging.call.CallLabScreen
 import com.ultimate.messaging.lab.DeliveryLabScreen
+import com.ultimate.messaging.lab.GnssRadarScreen
 import com.ultimate.messaging.messages.MessagesScreen
 import com.ultimate.messaging.messages.BroadcastController
 import com.ultimate.messaging.pdu.DeliveryLabPersistence
@@ -163,7 +164,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            var palette by remember { mutableStateOf(ThemePalette.CYBER_AMOLED) }
+            var palette by rememberSaveable { mutableStateOf(ThemePalette.CYBER_AMOLED) }
             var lockRequired by remember { mutableStateOf(SecurityManager.isLockRequired(context)) }
             var isUnlocked by rememberSaveable { mutableStateOf(!lockRequired) }
             var biometricPromptedThisSession by rememberSaveable { mutableStateOf(false) }
@@ -775,6 +776,7 @@ private fun LabHubScreen(
     val visibleSubTabs = buildList {
         if (!labHidden) add(0 to "Delivery Lab")
         if (!specialSmsHidden) add(1 to "Special SMS")
+        add(2 to "GNSS Radar")
     }
     val activeIdx = visibleSubTabs.indexOfFirst { it.first == subTab }.coerceAtLeast(0)
 
@@ -792,7 +794,8 @@ private fun LabHubScreen(
         }
         when (subTab) {
             0 -> if (!labHidden) DeliveryLabScreen(modifier = Modifier.weight(1f))
-            else -> if (!specialSmsHidden) SpecialSmsScreen(modifier = Modifier.weight(1f))
+            1 -> if (!specialSmsHidden) SpecialSmsScreen(modifier = Modifier.weight(1f))
+            else -> GnssRadarScreen(modifier = Modifier.weight(1f))
         }
     }
 }

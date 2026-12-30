@@ -202,4 +202,63 @@ object InAppUpdateInstaller {
         }
         context.startActivity(intent)
     }
+
+    /**
+     * Deletes stale APKs and leftover .part files from cacheDir/updates.
+     * Pass [keepFile] when a download is actively ready to install.
+     * Pass [installedVersionName] on app startup/resume to delete an APK that is already installed.
+     */
+    fun pruneUpdateCache(
+        context: Context,
+        keepFile: File? = null,
+        installedVersionName: String? = null,
+        deletePartFiles: Boolean = true
+    ): Int {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return 0
+
+        val cleanInstalled = installedVersionName?.removePrefix("v")?.trim().orEmpty()
+        var deletedCount = 0
+
+        updatesDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val isKeep = keepFile != null && file.absolutePath == keepFile.absolutePath
+            val isPart = file.name.endsWith(".part", ignoreCase = true)
+            val isApk = file.name.endsWith(".apk", ignoreCase = true)
+
+            val matchesInstalled = cleanInstalled.isNotEmpty() && isApk && (
+                file.name.startsWith("v${cleanInstalled}_", ignoreCase = true) ||
+                    file.name.startsWith("${cleanInstalled}_", ignoreCase = true)
+                )
+
+            val shouldDelete = when {
+                isPart -> deletePartFiles
+                isKeep -> false
+                matchesInstalled -> true
+                keepFile != null && isApk -> true
+                else -> false
+            }
+
+            if (shouldDelete && file.delete()) {
+                deletedCount++
+            }
+        }
+        return deletedCount
+    }
+
+    fun getUpdateCacheSizeBytes(context: Context): Long {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return 0L
+        return updatesDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+    }
+
+    fun clearAllUpdateCache(context: Context): Int {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return 0
+        var deleted = 0
+        updatesDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.delete()) deleted++
+        }
+        return deleted
+    }
 }
