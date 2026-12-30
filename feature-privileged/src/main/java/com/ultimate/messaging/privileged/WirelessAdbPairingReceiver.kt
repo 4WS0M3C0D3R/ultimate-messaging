@@ -24,7 +24,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         val host = intent.getStringExtra(EXTRA_HOST).orEmpty()
         val port = intent.getIntExtra(EXTRA_PORT, -1)
         val connectPort = intent.getIntExtra(
-            EXTRA_CONNECT_PORT,
+            WirelessAdbPairingNotifier.EXTRA_CONNECT_PORT,
             WirelessAdbClient.loadConfig(context).connectPort
         )
 
