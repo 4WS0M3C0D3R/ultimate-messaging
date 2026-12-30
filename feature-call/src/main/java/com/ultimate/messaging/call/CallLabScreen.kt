@@ -71,15 +71,6 @@ private fun directionColor(dir: CallDirection): Color = when (dir) {
     else -> Color(0xFFFFCA28)
 }
 
-private fun rfMetricColor(cell: CellTowerSnapshot, defaultColor: Color): Color {
-    val dbm = cell.rsrpOrDbm ?: return defaultColor
-    return when {
-        dbm >= -95 -> Color(0xFF00E676)
-        dbm >= -110 -> Color(0xFFFFCA28)
-        else -> Color(0xFFFF5252)
-    }
-}
-
 @Composable
 private fun rfMetricColor(cell: CellTowerSnapshot, defaultColor: Color): Color {
     val dbm = cell.rsrpOrDbm ?: return defaultColor

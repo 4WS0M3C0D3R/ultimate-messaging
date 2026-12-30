@@ -119,9 +119,7 @@ object CallLogImporter {
                     val idxName = c.getColumnIndex(CallLog.Calls.CACHED_NAME)
                     val idxAcct = c.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID)
                     val idxVia = c.getColumnIndex(CallLog.Calls.VIA_NUMBER)
-                    val cachedName = if (idxName >= 0) c.getString(idxName).orEmpty() else ""
                     val accountId = if (idxAcct >= 0) c.getString(idxAcct).orEmpty() else ""
-                    val viaNumber = if (idxVia >= 0) c.getString(idxVia).orEmpty() else ""
                     val metaLabel = listOfNotNull(
                         cachedName.takeIf { it.isNotBlank() },
                         viaNumber.takeIf { it.isNotBlank() }?.let { "via $it" },
