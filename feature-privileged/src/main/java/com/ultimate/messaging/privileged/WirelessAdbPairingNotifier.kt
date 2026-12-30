@@ -72,7 +72,7 @@ object WirelessAdbPairingNotifier {
             .build()
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_adb)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Wireless ADB Pairing Ready")
             .setContentText("Target $host:$port — reply with 6-digit code")
             .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -91,7 +91,7 @@ object WirelessAdbPairingNotifier {
         ensureChannel(context)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_adb)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Wireless ADB Paired")
             .setContentText("Authorized $host:$port")
             .setAutoCancel(true)
