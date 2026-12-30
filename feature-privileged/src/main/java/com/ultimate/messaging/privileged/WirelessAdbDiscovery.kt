@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
 
 data class DiscoveredAdbEndpoint(
     val serviceType: String,
@@ -16,6 +18,7 @@ class WirelessAdbDiscovery(
     private val onFound: (DiscoveredAdbEndpoint) -> Unit
 ) {
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val nsd = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -33,16 +36,19 @@ class WirelessAdbDiscovery(
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
                 override fun onDiscoveryStopped(serviceType: String) = Unit
-
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    @Suppress("DEPRECATION")
                     nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
                         override fun onServiceResolved(info: NsdServiceInfo) {
+                            @Suppress("DEPRECATION")
                             val host = info.host?.hostAddress ?: return
                             if (info.port > 0) {
-                                onFound(DiscoveredAdbEndpoint(type, host, info.port))
+                                mainHandler.post {
+                                    onFound(DiscoveredAdbEndpoint(type, host, info.port))
+                                }
                             }
                         }
                     })

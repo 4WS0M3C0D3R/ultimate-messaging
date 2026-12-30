@@ -1,6 +1,7 @@
 package com.ultimate.messaging.privileged
 
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,8 +45,15 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     var pairingCode by remember { mutableStateOf("") }
     var snapshot by remember { mutableStateOf<PrivilegeSnapshot?>(null) }
     var statusText by remember { mutableStateOf("Wireless ADB: Probing... • Root: Not checked") }
-    var diagOutput by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+
+    // Terminal state
+    var commandInput by remember { mutableStateOf("id") }
+    var terminalOutput by remember { mutableStateOf("") }
+
+    fun appendTerminal(line: String) {
+        terminalOutput = if (terminalOutput.isBlank()) line else "$terminalOutput\n\n$line"
+    }
 
     fun refreshProbe(checkRoot: Boolean) {
         scope.launch {
@@ -51,6 +61,21 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             val result = PrivilegedBridge.probe(context, checkRoot = checkRoot)
             snapshot = result
             statusText = result.detail
+            busy = false
+        }
+    }
+
+    fun executeCommand(cmd: String) {
+        val trimmed = cmd.trim()
+        if (trimmed.isBlank()) return
+        scope.launch {
+            busy = true
+            val res = PrivilegedBridge.runShell(context, trimmed)
+            val block = res.fold(
+                onSuccess = { out -> "$ $trimmed\n${out.ifBlank { "(empty output)" }}" },
+                onFailure = { err -> "$ $trimmed\n[ERROR] ${err.message}" }
+            )
+            appendTerminal(block)
             busy = false
         }
     }
@@ -123,7 +148,10 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Button(
                 enabled = !busy,
                 onClick = {
@@ -136,11 +164,13 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                             connectPort = connectPortText.toIntOrNull() ?: 5555,
                             pairingCode = pairingCode
                         )
-                        statusText = res.fold(
+                        val msg = res.fold(
                             onSuccess = { it },
                             onFailure = { "Pair failed: ${it.message}" }
                         )
-                        refreshProbe(checkRoot = false)
+                        statusText = msg
+                        appendTerminal("[PAIR] $msg")
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         busy = false
                     }
                 }
@@ -178,37 +208,59 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                         busy = false
                     }
                 }
-            ) {
-                Text("Check Root")
+            ) { Text("Check Root") }
+        }
+
+        HorizontalDivider()
+        Text("Command Terminal", style = MaterialTheme.typography.titleMedium)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "id",
+                "logcat -b radio -d -t 40",
+                "dumpsys telephony.registry | head -n 40",
+                "dumpsys isms | head -n 40"
+            ).forEach { preset ->
+                FilterChip(
+                    selected = commandInput == preset,
+                    onClick = { commandInput = preset },
+                    label = { Text(preset, fontFamily = FontFamily.Monospace) }
+                )
             }
         }
 
-        if (snapshot?.rootAvailable == true) {
+        OutlinedTextField(
+            value = commandInput,
+            onValueChange = { commandInput = it },
+            label = { Text("Shell command") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy && commandInput.isNotBlank(),
+                onClick = { executeCommand(commandInput) }
+            ) { Text("Run") }
+
             OutlinedButton(
-                enabled = !busy,
-                onClick = {
-                    scope.launch {
-                        busy = true
-                        val res = PrivilegedBridge.runShell(context, "dumpsys isms | head -n 40")
-                        diagOutput = res.fold(
-                            onSuccess = { it.ifBlank { "(empty output)" } },
-                            onFailure = { "Error: ${it.message}" }
-                        )
-                        busy = false
-                    }
-                }
-            ) {
-                Text("Snapshot isms")
-            }
+                enabled = terminalOutput.isNotBlank(),
+                onClick = { terminalOutput = "" }
+            ) { Text("Clear") }
         }
 
-        if (diagOutput.isNotBlank()) {
+        if (terminalOutput.isNotBlank()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 Text(
-                    text = diagOutput,
+                    text = terminalOutput,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(12.dp)

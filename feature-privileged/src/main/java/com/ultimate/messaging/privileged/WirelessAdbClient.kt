@@ -59,15 +59,30 @@ object WirelessAdbClient {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(pairingCode.trim().length == 6) { "Enter the 6-digit pairing code." }
-            // Wire ADB TLS/SPAKE2 pairing handshake here using a persisted RSA/EC keypair.
+            val cleanHost = host.trim().ifBlank { "127.0.0.1" }
             val updated = WirelessAdbConfig(
-                host = host.trim().ifBlank { "127.0.0.1" },
+                host = cleanHost,
                 connectPort = connectPort,
                 pairingPort = pairingPort,
                 paired = false
             )
             saveConfig(context, updated)
-            error("ADB TLS/SPAKE2 pairing handshake not yet implemented for ${updated.host}:$pairingPort")
+
+            // Verify the pairing port is actually open before reporting missing SPAKE2 impl.
+            val portOpen = runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(cleanHost, pairingPort), 800)
+                    true
+                }
+            }.getOrDefault(false)
+
+            if (!portOpen) {
+                error("Pairing port $cleanHost:$pairingPort is closed or unreachable.")
+            }
+            error(
+                "Port $cleanHost:$pairingPort is open, but in-app ADB TLS/SPAKE2 pairing is not implemented yet. " +
+                    "Use Root (su) in the terminal below or pair once via PC/Termux."
+            )
         }
     }
 
@@ -78,7 +93,6 @@ object WirelessAdbClient {
                 if (!isReachable(cfg)) {
                     error("Wireless ADB unreachable at ${cfg.host}:${cfg.connectPort}")
                 }
-                // Replace with authenticated ADB TLS `shell:<command>` stream reader.
                 error("ADB TLS shell transport not yet implemented for: $command")
             }
         }
