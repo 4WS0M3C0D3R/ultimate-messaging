@@ -142,7 +142,7 @@ class ApkDownloadService : Service() {
                                 progress = pct,
                                 speedText = speed,
                                 tag = tag,
-                                message = "Downloading $tag: $pct\% ($speed)",
+                                message = "Downloading $tag: $pct% ($speed)",
                                 forDowngrade = forDowngrade
                             )
                             updateNotification(
