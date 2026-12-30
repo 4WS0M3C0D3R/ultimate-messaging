@@ -147,7 +147,7 @@ class ApkDownloadService : Service() {
                             )
                             updateNotification(
                                 title = "Downloading $tag",
-                                text = "Downloading APK: $pct\% •$speed",
+                                text = "Downloading APK: $pct% •$speed",
                                 progress = pct,
                                 indeterminate = false
                             )

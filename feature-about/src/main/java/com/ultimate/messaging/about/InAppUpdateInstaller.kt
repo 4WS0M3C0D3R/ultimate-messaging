@@ -83,7 +83,7 @@ object InAppUpdateInstaller {
                 try {
                     conn.connect()
                     val code = conn.responseCode
-                    if (code == HttpURLConnection.HTTP_RANGE_NOT_SATISFIABLE) {
+                    if (code == 416) {
                         partFile.delete()
                         continue
                     }

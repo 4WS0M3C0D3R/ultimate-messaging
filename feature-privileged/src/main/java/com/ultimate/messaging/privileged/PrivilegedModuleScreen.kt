@@ -48,6 +48,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     var busy by remember { mutableStateOf(false) }
 
     // Terminal state
+    var transport by remember { mutableStateOf(ShellTransport.AUTO) }
     var commandInput by remember { mutableStateOf("id") }
     var terminalOutput by remember { mutableStateOf("") }
 
@@ -70,10 +71,10 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         if (trimmed.isBlank()) return
         scope.launch {
             busy = true
-            val res = PrivilegedBridge.runShell(context, trimmed)
+            val res = PrivilegedBridge.runShell(context, trimmed, transport = transport)
             val block = res.fold(
-                onSuccess = { out -> "$ $trimmed\n${out.ifBlank { "(empty output)" }}" },
-                onFailure = { err -> "$ $trimmed\n[ERROR] ${err.message}" }
+                onSuccess = { out -> "[${transport.name}] $ $trimmed\n${out.ifBlank { "(empty output)" }}" },
+                onFailure = { err -> "[${transport.name}] $ $trimmed\n[ERROR] ${err.message}" }
             )
             appendTerminal(block)
             busy = false
@@ -88,12 +89,8 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         val discovery = WirelessAdbDiscovery(context) { endpoint ->
             host = endpoint.host
             when {
-                endpoint.serviceType.contains("pairing") -> {
-                    pairingPortText = endpoint.port.toString()
-                }
-                endpoint.serviceType.contains("connect") -> {
-                    connectPortText = endpoint.port.toString()
-                }
+                endpoint.serviceType.contains("pairing") -> pairingPortText = endpoint.port.toString()
+                endpoint.serviceType.contains("connect") -> connectPortText = endpoint.port.toString()
             }
         }
         discovery.start()
@@ -148,6 +145,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -213,6 +211,21 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
 
         HorizontalDivider()
         Text("Command Terminal", style = MaterialTheme.typography.titleMedium)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ShellTransport.entries.forEach { mode ->
+                FilterChip(
+                    selected = transport == mode,
+                    onClick = { transport = mode },
+                    label = { Text(mode.name) }
+                )
+            }
+        }
 
         Row(
             modifier = Modifier

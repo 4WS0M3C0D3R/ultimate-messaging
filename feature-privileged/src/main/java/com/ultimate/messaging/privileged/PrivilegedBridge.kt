@@ -10,6 +10,12 @@ enum class PrivilegeMode {
     ROOT_SU
 }
 
+enum class ShellTransport {
+    AUTO,
+    ROOT_SU,
+    WIRELESS_ADB
+}
+
 data class PrivilegeSnapshot(
     val wirelessAdbPaired: Boolean,
     val wirelessAdbReachable: Boolean,
@@ -37,7 +43,8 @@ object PrivilegedBridge {
                 append("Wireless ADB ($endpoint): ")
                 append(
                     when {
-                        reachable -> "reachable"
+                        reachable && cfg.paired -> "reachable & paired"
+                        reachable -> "reachable (unpaired)"
                         cfg.paired -> "paired (offline/port closed)"
                         else -> "not paired"
                     }
@@ -58,10 +65,18 @@ object PrivilegedBridge {
             )
         }
 
-    suspend fun runShell(context: Context, command: String): Result<String> {
-        val rootResult = runRootShell(command)
-        if (rootResult.isSuccess) return rootResult
-        return WirelessAdbClient.execShell(context, command)
+    suspend fun runShell(
+        context: Context,
+        command: String,
+        transport: ShellTransport = ShellTransport.AUTO
+    ): Result<String> = when (transport) {
+        ShellTransport.ROOT_SU -> runRootShell(command)
+        ShellTransport.WIRELESS_ADB -> WirelessAdbClient.execShell(context, command)
+        ShellTransport.AUTO -> {
+            val rootResult = runRootShell(command)
+            if (rootResult.isSuccess) rootResult
+            else WirelessAdbClient.execShell(context, command)
+        }
     }
 
     suspend fun runRootShell(command: String): Result<String> = withContext(Dispatchers.IO) {
