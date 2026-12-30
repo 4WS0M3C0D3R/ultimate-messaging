@@ -11,19 +11,13 @@ object PrivilegedRadioParser {
         val cmd =
             "logcat -b radio -d -t $maxLines; echo '---TELEPHONY_REG---'; dumpsys telephony.registry | head -n 60"
         val raw = PrivilegedBridge.runShell(context, cmd).getOrElse { return emptyList() }
+        if (raw.isBlank()) return emptyList()
+        val keywords = listOf(
+            "---", "RING", "MT_CALL", "CALL_STATE", "INVITE",
+            "SIP/2.0", "DISCONNECT", "CAUSE", "SRVCC", "IMS"
+        )
         return raw.lineSequence()
-            .filter { line ->
-                line.contains("---", ignoreCase = false) ||
-                    line.contains("RING", ignoreCase = true) ||
-                    line.contains("MT_CALL", ignoreCase = true) ||
-                    line.contains("CALL_STATE", ignoreCase = true) ||
-                    line.contains("INVITE", ignoreCase = true) ||
-                    line.contains("SIP/2.0", ignoreCase = true) ||
-                    line.contains("DISCONNECT", ignoreCase = true) ||
-                    line.contains("CAUSE", ignoreCase = true) ||
-                    line.contains("SRVCC", ignoreCase = true) ||
-                    line.contains("IMS", ignoreCase = true)
-            }
+            .filter { line -> keywords.any { kw -> line.contains(kw, ignoreCase = kw != "---") } }
             .take(80)
             .toList()
     }
