@@ -189,8 +189,8 @@ class MainActivity : AppCompatActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            LaunchedEffect(lockRequired, isUnlocked, captureAllowed) {
-                if (lockRequired || !captureAllowed) {
+            LaunchedEffect(isUnlocked, captureAllowed) {
+                if (!isUnlocked || !captureAllowed) {
                     setCaptureAllowed(false)
                     return@LaunchedEffect
                 }
