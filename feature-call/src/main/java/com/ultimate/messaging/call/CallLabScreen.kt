@@ -211,28 +211,29 @@ fun CallLabScreen(modifier: Modifier = Modifier) {
             }) { Text("Sync CallLog") }
 
             OutlinedButton(onClick = {
-                val rf = LocalRfCollector.captureSnapshot(context, "LIVE")
-                val radioLines = PrivilegedRadioParser.captureRadioTraceViaRoot()
-                val telecomLines = PrivilegedRadioParser.captureDumpsysTelecomViaRoot(30)
-                    .map { "[TELECOM] $it" }
-                val combinedTrace = radioLines + telecomLines
-                CallCaptureStore.addRecord(
-                    CallTelemetryRecord(
-                        id = 0L,
-                        source = "LIVE",
-                        direction = CallDirection.UNKNOWN,
-                        handle = "LOCAL_RF_SNAPSHOT",
-                        normalizedNumber = "",
-                        timing = CallTiming(initiatedMs = System.currentTimeMillis()),
-                        rfSnapshots = rf,
-                        radioTraceLines = combinedTrace
+                scope.launch(Dispatchers.IO) {
+                    val rf = LocalRfCollector.captureSnapshot(context, "LIVE")
+                    val combinedTrace = PrivilegedRadioParser.captureIncomingCallTrace(context, 120)
+                    CallCaptureStore.addRecord(
+                        CallTelemetryRecord(
+                            id = 0L,
+                            source = "LIVE",
+                            direction = CallDirection.UNKNOWN,
+                            handle = "LOCAL_RF_SNAPSHOT",
+                            normalizedNumber = "",
+                            timing = CallTiming(initiatedMs = System.currentTimeMillis()),
+                            rfSnapshots = rf,
+                            radioTraceLines = combinedTrace
+                        )
                     )
-                )
-                Toast.makeText(
-                    context,
-                    "Captured ${rf.size} cell(s), ${combinedTrace.size} log lines",
-                    Toast.LENGTH_SHORT
-                ).show()
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            context,
+                            "Captured ${rf.size} cell(s), ${combinedTrace.size} log lines",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }) { Text("Snapshot RF") }
 
             OutlinedButton(onClick = { showTraceDialog = true }) { Text("Trace") }

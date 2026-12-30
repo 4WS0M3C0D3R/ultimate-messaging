@@ -1,14 +1,9 @@
 package com.ultimate.messaging.call
 
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import android.content.Context
+import com.ultimate.messaging.privileged.PrivilegedBridge
 
 object PrivilegedRadioParser {
-
-    /**
-     * Attempts to pull recent call/IMS lines from `logcat -b radio -d` using root (`su`).
-     * On Shizuku-only setups, pass the command runner through your `:feature-privileged` bridge.
-     */
     suspend fun captureIncomingCallTrace(
         context: Context,
         maxLines: Int = 120
@@ -32,6 +27,7 @@ object PrivilegedRadioParser {
             .take(80)
             .toList()
     }
+}
             val out = BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                 br.lineSequence()
                     .filter { line ->
