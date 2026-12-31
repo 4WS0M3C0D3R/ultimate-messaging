@@ -33,8 +33,10 @@ jobs:
       - name: Set up Android SDK, NDK, and CMake
         uses: android-actions/setup-android@v3
         with:
-          ndk-version: '27.2.12479018'
-          cmake-version: '3.22.1'
+          packages: 'ndk;27.2.12479018 cmake;3.22.1'
+
+      - name: Export ANDROID_NDK_HOME
+        run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Cache BoringSSL
         id: bssl-cache
