@@ -13,11 +13,16 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 
 object WirelessAdbPairingNotifier {
+    const val CHANNEL_ID = "wireless_adb_pairing"
     const val EXTRA_CONNECT_PORT = "com.ultimate.messaging.privileged.extra.CONNECT_PORT"
-    private const val CHANNEL_ID = "wireless_adb_pairing"
     private const val NOTIFICATION_ID = 4192
     private const val PREFS_NAME = "wireless_adb_pairing_prefs"
     private const val KEY_KEEP_PAIRED_NOTIFICATION = "keep_paired_notification"
+
+    @Volatile
+    private var lastNotifiedPort: Int? = null
+    @Volatile
+    private var lastRequestCode: Int? = null
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -34,8 +39,28 @@ object WirelessAdbPairingNotifier {
     }
 
     fun showPairingPrompt(context: Context, host: String, port: Int) {
-        if (!canPostNotifications(context)) return
+        if (!canPostNotifications(context) || port <= 0) return
         ensureChannel(context)
+
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val previousPort = lastNotifiedPort
+        val previousRequestCode = lastRequestCode
+        val requestCode = NOTIFICATION_ID xor port
+
+        // Force full shade teardown on port rotation so old RemoteInput extras never linger
+        if (previousPort != null && previousPort != port) {
+            nm.cancel(NOTIFICATION_ID)
+            nm.cancel(NOTIFICATION_ID + 1)
+            previousRequestCode?.let { oldCode ->
+                val staleIntent = Intent(context, WirelessAdbPairingReceiver::class.java).apply {
+                    action = WirelessAdbPairingReceiver.ACTION_PAIR_REPLY
+                }
+                val noCreateFlags = PendingIntent.FLAG_NO_CREATE or (
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_IMMUTABLE else 0
+                )
+                PendingIntent.getBroadcast(context, oldCode, staleIntent, noCreateFlags)?.cancel()
+            }
+        }
 
         val remoteInput = RemoteInput.Builder(WirelessAdbPairingReceiver.KEY_PAIRING_PIN)
             .setLabel("6-digit pairing PIN")
@@ -55,7 +80,6 @@ object WirelessAdbPairingNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
 
-        val requestCode = NOTIFICATION_ID xor port
         val replyPendingIntent = PendingIntent.getBroadcast(
             context,
             requestCode,
@@ -78,39 +102,53 @@ object WirelessAdbPairingNotifier {
             .setContentText("Target $host:$port — reply with 6-digit code")
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setOngoing(true)
             .setOnlyAlertOnce(false)
             .addAction(replyAction)
             .build()
 
-        context.getSystemService(NotificationManager::class.java)
-            ?.notify(NOTIFICATION_ID, notification)
+        lastNotifiedPort = port
+        lastRequestCode = requestCode
+        nm.notify(NOTIFICATION_ID, notification)
     }
 
     fun showPaired(context: Context, host: String, port: Int) {
         if (!canPostNotifications(context)) return
         ensureChannel(context)
 
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        nm.cancel(NOTIFICATION_ID + 1)
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Wireless ADB Paired")
             .setContentText("Authorized $host:$port")
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .build()
 
-        context.getSystemService(NotificationManager::class.java)
-            ?.notify(NOTIFICATION_ID, notification)
+        lastNotifiedPort = null
+        lastRequestCode = null
+        nm.notify(NOTIFICATION_ID, notification)
     }
 
     fun showError(context: Context, host: String, port: Int, message: String) {
         if (!canPostNotifications(context)) return
-        showPairingPrompt(context, host, port)
+        if (port > 0) {
+            showPairingPrompt(context, host, port)
+        }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setContentTitle("ADB Pairing Retry ($host:$port)")
             .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .build()
 
@@ -130,6 +168,8 @@ object WirelessAdbPairingNotifier {
     }
 
     fun dismiss(context: Context) {
+        lastNotifiedPort = null
+        lastRequestCode = null
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         nm.cancel(NOTIFICATION_ID)
         nm.cancel(NOTIFICATION_ID + 1)

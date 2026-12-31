@@ -21,12 +21,24 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
             ?.replace(Regex("\\D"), "")
             .orEmpty()
 
-        val host = intent.getStringExtra(EXTRA_HOST).orEmpty()
+        val savedConfig = WirelessAdbClient.loadConfig(context)
+        val host = intent.getStringExtra(EXTRA_HOST).orEmpty().ifBlank { savedConfig.host }
         val port = intent.getIntExtra(EXTRA_PORT, -1)
         val connectPort = intent.getIntExtra(
             WirelessAdbPairingNotifier.EXTRA_CONNECT_PORT,
-            WirelessAdbClient.loadConfig(context).connectPort
+            savedConfig.connectPort
         )
+
+        if (savedConfig.pairingPort > 0 && port > 0 && port != savedConfig.pairingPort) {
+            AdbDiagLog.log("PAIR_STALE_PORT", "intentPort=$port savedPort=${savedConfig.pairingPort} host=$host")
+            WirelessAdbPairingNotifier.showError(
+                context = context,
+                host = host,
+                port = savedConfig.pairingPort,
+                message = "Port rotated to ${savedConfig.pairingPort} — enter PIN again"
+            )
+            return
+        }
 
         if (pin.length != 6 || host.isBlank() || port <= 0) {
             AdbDiagLog.log("PAIR_INPUT_ERR", "host='$host' port=$port connectPort=$connectPort pinDigits=${pin.length}")
@@ -45,7 +57,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
 
         scope.launch {
             try {
-                val ok = performWirelessAdbPair(
+                val result = WirelessAdbClient.pair(
                     context = appContext,
                     host = host,
                     pairingPort = port,
@@ -53,19 +65,22 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
                     pairingCode = pin
                 )
                 launch(Dispatchers.Main) {
-                    if (ok) {
+                    result.onSuccess { msg ->
+                        AdbDiagLog.log("PAIR_OK", msg)
+                        WirelessAdbDiscoveryService.stop(appContext)
                         if (WirelessAdbPairingNotifier.isKeepPairedNotificationEnabled(appContext)) {
                             WirelessAdbPairingNotifier.showPaired(appContext, host, port)
                         } else {
                             WirelessAdbPairingNotifier.dismiss(appContext)
                         }
                         Toast.makeText(appContext, "Wireless ADB paired ($host:$port)", Toast.LENGTH_SHORT).show()
-                    } else {
+                    }.onFailure { err ->
+                        AdbDiagLog.log("PAIR_FAIL", "host=$host pairPort=$port", err)
                         WirelessAdbPairingNotifier.showError(
                             context = appContext,
                             host = host,
                             port = port,
-                            message = "Pairing failed — check PIN and retry"
+                            message = err.message ?: "Pairing failed — check PIN and retry"
                         )
                     }
                 }
@@ -73,26 +88,6 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
-    }
-
-    private suspend fun performWirelessAdbPair(
-        context: Context,
-        host: String,
-        pairingPort: Int,
-        connectPort: Int,
-        pairingCode: String
-    ): Boolean {
-        AdbDiagLog.log("RECEIVER_PAIR", "host=$host pairPort=$pairingPort connPort=$connectPort")
-        val result = WirelessAdbClient.pair(
-            context = context,
-            host = host,
-            pairingPort = pairingPort,
-            connectPort = connectPort,
-            pairingCode = pairingCode
-        )
-        result.onSuccess { msg -> AdbDiagLog.log("PAIR_OK", msg) }
-            .onFailure { err -> AdbDiagLog.log("PAIR_FAIL", "host=$host pairPort=$pairingPort", err) }
-        return result.isSuccess
     }
 
     companion object {

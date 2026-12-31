@@ -6,8 +6,8 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
-import kotlin.collections.ArrayDeque
 import java.util.Locale
+import kotlin.collections.ArrayDeque
 
 data class DiscoveredAdbEndpoint(
     val serviceType: String,
@@ -25,6 +25,7 @@ class WirelessAdbDiscovery(
     private val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var multicastLock: WifiManager.MulticastLock? = null
     private val listeners = mutableListOf<NsdManager.DiscoveryListener>()
+
     private data class PendingResolve(
         val serviceType: String,
         val serviceInfo: NsdServiceInfo
@@ -32,7 +33,7 @@ class WirelessAdbDiscovery(
 
     private val resolveQueue = ArrayDeque<PendingResolve>()
     private var resolving = false
-    private var lastPairingKey: String? = null
+    private var lastPairingPort: Int? = null
 
     private fun normalizeType(raw: String?): String =
         raw.orEmpty().trim().trimEnd('.').lowercase(Locale.ROOT)
@@ -71,13 +72,27 @@ class WirelessAdbDiscovery(
                     if (addr != null && port in 1..65535) {
                         val endpoint = DiscoveredAdbEndpoint(resolvedType, addr, port)
                         AdbDiagLog.log("MDNS_OK", "type=$resolvedType name=${info.serviceName} host=$addr port=$port")
+
+                        val currentCfg = WirelessAdbClient.loadConfig(appContext)
                         if (resolvedType.contains("pairing")) {
-                            val key = "$addr:$port"
-                            lastPairingKey = key
+                            WirelessAdbClient.saveConfig(
+                                appContext,
+                                currentCfg.copy(host = addr, pairingPort = port)
+                            )
+                            val portChanged = lastPairingPort != port
+                            lastPairingPort = port
+                            if (portChanged) {
+                                WirelessAdbPairingNotifier.dismiss(appContext)
+                            }
                             WirelessAdbPairingNotifier.showPairingPrompt(
                                 context = appContext,
                                 host = addr,
                                 port = port
+                            )
+                        } else if (resolvedType.contains("connect")) {
+                            WirelessAdbClient.saveConfig(
+                                appContext,
+                                currentCfg.copy(host = addr, connectPort = port)
                             )
                         }
                         onFound(endpoint)
@@ -104,7 +119,10 @@ class WirelessAdbDiscovery(
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                     val lostType = normalizeType(serviceInfo.serviceType).ifEmpty { normalizeType(type) }
                     if (lostType.contains("pairing")) {
-                        mainHandler.post { lastPairingKey = null }
+                        mainHandler.post {
+                            lastPairingPort = null
+                            WirelessAdbPairingNotifier.dismiss(appContext)
+                        }
                     }
                 }
 
@@ -120,7 +138,7 @@ class WirelessAdbDiscovery(
     fun stop() {
         resolveQueue.clear()
         resolving = false
-        lastPairingKey = null
+        lastPairingPort = null
         listeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } }
         listeners.clear()
         multicastLock?.let { runCatching { if (it.isHeld) it.release() } }

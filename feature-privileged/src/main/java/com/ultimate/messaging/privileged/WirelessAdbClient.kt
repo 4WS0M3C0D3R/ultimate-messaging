@@ -129,6 +129,17 @@ object WirelessAdbClient {
         }
     }
 
+        private fun buildPairingSslContext(): SSLContext {
+        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        })
+        return SSLContext.getInstance("TLS").apply {
+            init(null, trustAll, SecureRandom())
+        }
+    }
+
     private fun derivePairingKey(code: String, salt: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(code.trim().toByteArray(Charsets.UTF_8), "HmacSHA256"))
@@ -179,8 +190,7 @@ object WirelessAdbClient {
             val (privateKey, cert) = getOrCreateKeyEntry().also {
                 AdbDiagLog.log("KEYSTORE", "alias=$KEYSTORE_ALIAS certSubject=${it.second.subjectX500Principal.name}")
             }
-            val sslContext = buildTrustAllSslContext(privateKey, cert)
-
+            val sslContext = buildPairingSslContext()
             val rawSocket = Socket()
             AdbDiagLog.log("TCP_CONNECT", "connecting to $cleanHost:$pairingPort (timeout=3000ms)")
             rawSocket.connect(InetSocketAddress(cleanHost, pairingPort), 3_000)
@@ -194,7 +204,15 @@ object WirelessAdbClient {
                 true
             ) as SSLSocket).apply {
                 useClientMode = true
-                AdbDiagLog.log("TLS_HANDSHAKE", "protocols=${enabledProtocols.joinToString()}")
+                val pskCiphers = enabledCipherSuites.filter { it.contains("PSK", ignoreCase = true) }
+                AdbDiagLog.log("TLS_HANDSHAKE", "protocols=${enabledProtocols.joinToString()} pskCount=${pskCiphers.size}")
+                if (pskCiphers.isEmpty()) {
+                    close()
+                    throw UnsupportedOperationException(
+                        "Android JSSE/Conscrypt has no TLS-PSK cipher suites for SPAKE2 pairing; pair once via `adb pair $cleanHost:$pairingPort` or use root/su transport."
+                    )
+                }
+                enabledCipherSuites = pskCiphers.toTypedArray()
                 startHandshake()
             }
             AdbDiagLog.log("TLS_OK", "protocol=${sslSocket.session.protocol} cipher=${sslSocket.session.cipherSuite}")
