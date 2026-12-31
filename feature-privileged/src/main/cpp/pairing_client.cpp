@@ -284,9 +284,11 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
 
-    // Wire-format ALPN list: 1-byte length (11 = 0x0b) + "adb-pairing"
-    static const uint8_t kPairingAlpn[] = "\x0badb-pairing";
-    if (SSL_CTX_set_alpn_protos(ctx, kPairingAlpn, sizeof(kPairingAlpn) - 1) != 0) {
+    // Wire-format ALPN list: 1-byte length (11) + "adb-pairing"
+    static const uint8_t kPairingAlpn[] = {
+        11, 'a', 'd', 'b', '-', 'p', 'a', 'i', 'r', 'i', 'n', 'g'
+    };
+    if (SSL_CTX_set_alpn_protos(ctx, kPairingAlpn, sizeof(kPairingAlpn)) != 0) {
         LOGE("SSL_CTX_set_alpn_protos failed for adb-pairing");
     }
 
@@ -453,4 +455,4 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
 #endif
 }
 
-} // namespace adb::pairing
+} // namespace adb::pairing[span_0](start_span)[span_0](end_span)[span_1](start_span)[span_1](end_span)
