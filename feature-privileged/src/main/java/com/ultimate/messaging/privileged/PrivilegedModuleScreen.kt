@@ -159,8 +159,8 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             val localRes = AdbDiagLog.execLocalShell(localCmd, context.filesDir)
             appendTerminal(
                 localRes.fold(
-                    onSuccess = { "[LOCAL] $ $localCmd\n${it.ifBlank { "(empty output)" }}" },
-                    onFailure = { "[LOCAL] $ $localCmd\n[ERROR] ${it.message}" }
+                    onSuccess = { "lsh> $localCmd\n${it.ifBlank { "(empty output)" }}" },
+                    onFailure = { "lsh> $localCmd\n[ERROR] ${it.message}" }
                 )
             )
             return
@@ -192,9 +192,10 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 }
                 else -> PrivilegedBridge.runShell(context, trimmed, transport = transport)
             }
+            val outPrompt = if (transport == ShellTransport.ROOT) "su>" else "${transport.name.lowercase()}>"
             val block = res.fold(
-                onSuccess = { out -> "[${transport.name}] $ $trimmed\n${out.ifBlank { "(empty output)" }}" },
-                onFailure = { err -> "[${transport.name}] $ $trimmed\n[ERROR] ${err.message}" }
+                onSuccess = { out -> "$outPrompt $trimmed\n${out.ifBlank { "(empty output)" }}" },
+                onFailure = { err -> "$outPrompt $trimmed\n[ERROR] ${err.message}" }
             )
             appendTerminal(block)
             busy = false
@@ -469,6 +470,16 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     }
                 }
             ) { Text("Check Root") }
+
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    WirelessAdbClient.resetKeyAndPairing(context)
+                    pairingCode = ""
+                    statusText = "Cleared ADB TLS key; pair again"
+                    appendTerminal("[KEY] Cleared ultimate_adb_tls_key and paired=false")
+                }
+            ) { Text("Reset Key") }
         }
 
         HorizontalDivider()
@@ -510,10 +521,19 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        val isLocalMode = forceLocalShell || commandInput.trimStart().let {
+            it == "lsh" || it.startsWith("lsh ")
+        }
+        val promptLabel = when {
+            isLocalMode -> "lsh>"
+            transport == ShellTransport.ROOT -> "su>"
+            else -> "${transport.name.lowercase()}>"
+        }
+
         OutlinedTextField(
             value = commandInput,
             onValueChange = { commandInput = it },
-            label = { Text("Shell command") },
+            label = { Text(promptLabel) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { executeCommand(commandInput) }),

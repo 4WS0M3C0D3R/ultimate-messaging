@@ -103,6 +103,16 @@ object WirelessAdbClient {
             }.getOrDefault(false)
         }
 
+    fun resetKeyAndPairing(context: Context) {
+        runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(KEYSTORE_ALIAS)) {
+                ks.deleteEntry(KEYSTORE_ALIAS)
+            }
+        }
+        updateConfig(context) { it.copy(paired = false) }
+    }
+
     private fun getOrCreateKeyEntry(): Pair<PrivateKey, X509Certificate> {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existingCert = ks.getCertificate(KEYSTORE_ALIAS) as? X509Certificate
@@ -117,8 +127,9 @@ object WirelessAdbClient {
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
         )
             .setKeySize(2048)
-            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
+            .setDigests(KeyProperties.DIGEST_SHA256)
             .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+            .setCertificateSubject(javax.security.auth.x500.X500Principal("CN=ultimate-adb-tls"))
             .build()
         kpg.initialize(spec)
         val kp: KeyPair = kpg.generateKeyPair()
@@ -158,20 +169,24 @@ object WirelessAdbClient {
         return "$b64 $identity\u0000".toByteArray(Charsets.UTF_8)
     }
 
-    private fun buildTrustAllSslContext(): SSLContext {
-        val keyManagers = runCatching {
-            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (ks.containsAlias(KEYSTORE_ALIAS) && ks.isKeyEntry(KEYSTORE_ALIAS)) {
-                KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-                    init(ks, null)
-                }.keyManagers
-            } else {
-                AdbDiagLog.log("TLS_KM", "alias=$KEYSTORE_ALIAS missing or not a key entry; using null KeyManagers")
-                null
-            }
-        }.onFailure { err ->
-            AdbDiagLog.log("TLS_KM_ERR", "Failed initializing KeyManagerFactory", err)
-        }.getOrNull()
+    private fun buildTrustAllSslContext(includeClientCert: Boolean = true): SSLContext {
+        val keyManagers = if (!includeClientCert) {
+            null
+        } else {
+            runCatching {
+                val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                if (ks.containsAlias(KEYSTORE_ALIAS) && ks.isKeyEntry(KEYSTORE_ALIAS)) {
+                    KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+                        init(ks, null)
+                    }.keyManagers
+                } else {
+                    AdbDiagLog.log("TLS_KM", "alias=$KEYSTORE_ALIAS missing or not a key entry; using null KeyManagers")
+                    null
+                }
+            }.onFailure { err ->
+                AdbDiagLog.log("TLS_KM_ERR", "Failed initializing KeyManagerFactory", err)
+            }.getOrNull()
+        }
     
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
@@ -309,7 +324,8 @@ object WirelessAdbClient {
                     error("Wireless ADB unreachable at ${cfg.host}:${cfg.connectPort}")
                 }
                 val (privateKey, cert) = getOrCreateKeyEntry()
-                val sslContext = buildTrustAllSslContext()
+                var includeClientCert = true
+                var sslContext = buildTrustAllSslContext(includeClientCert = true)
 
                 Socket().use { rawSocket ->
                     rawSocket.connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
@@ -335,12 +351,20 @@ object WirelessAdbClient {
                                 if (stlsAttempted) error("Duplicate STLS negotiation")
                                 stlsAttempted = true
                                 writeAdbMessage(dout, CMD_STLS, 0, 0, ByteArray(0))
-                                val (tlsIn, tlsOut) = upgradeToWirelessTls(
-                                    rawSocket = rawSocket,
-                                    host = cfg.host,
-                                    port = cfg.connectPort,
-                                    sslContext = sslContext
-                                )
+                                val (tlsIn, tlsOut) = try {
+                                    upgradeToWirelessTls(
+                                        rawSocket = rawSocket,
+                                        host = cfg.host,
+                                        port = cfg.connectPort,
+                                        sslContext = sslContext
+                                    )
+                                } catch (e: javax.net.ssl.SSLHandshakeException) {
+                                    if (!includeClientCert) throw e
+                                    AdbDiagLog.log("TLS_RETRY_NO_KM", "Retrying TLS without Keystore KeyManager", e)
+                                    includeClientCert = false
+                                    sslContext = buildTrustAllSslContext(includeClientCert = false)
+                                    throw e
+                                }
                                 inputStream = tlsIn
                                 outputStream = tlsOut
                                 din = DataInputStream(inputStream)
