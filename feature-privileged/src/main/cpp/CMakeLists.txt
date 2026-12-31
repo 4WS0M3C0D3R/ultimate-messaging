@@ -17,10 +17,9 @@ set(BSSL_SSL_LIB "${BORINGSSL_ROOT}/${ANDROID_ABI}/libssl.a")
 if(NOT EXISTS "${BSSL_INCLUDE_DIR}/openssl/ssl.h")
     message(FATAL_ERROR "Missing BoringSSL headers at: ${BSSL_INCLUDE_DIR}/openssl/ssl.h")
 endif()
-if(NOT EXISTS "${BSSL_INCLUDE_DIR}/openssl/spake2.h")
+if(NOT EXISTS "${BSSL_INCLUDE_DIR}/openssl/curve25519.h")
     message(FATAL_ERROR
-        "Missing BoringSSL SPAKE2 header at: ${BSSL_INCLUDE_DIR}/openssl/spake2.h. "
-        "OpenSSL does not provide spake2.h; supply a BoringSSL build with SPAKE2 enabled."
+        "Missing BoringSSL SPAKE2/Curve25519 header at: ${BSSL_INCLUDE_DIR}/openssl/curve25519.h."
     )
 endif()
 if(NOT EXISTS "${BSSL_CRYPTO_LIB}")

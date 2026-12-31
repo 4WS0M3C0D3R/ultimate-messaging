@@ -16,8 +16,8 @@
 #include <unistd.h>
 
 #if defined(__has_include)
-#  if __has_include(<openssl/spake2.h>)
-#    include <openssl/spake2.h>
+#  if __has_include(<openssl/curve25519.h>)
+#    include <openssl/curve25519.h>
 #    define HAVE_BORINGSSL_SPAKE2 1
 #  endif
 #endif

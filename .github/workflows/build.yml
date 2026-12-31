@@ -63,7 +63,7 @@ jobs:
           OUT_ROOT="$GITHUB_WORKSPACE/feature-privileged/src/main/cpp/third_party/boringssl"
           rm -rf "$BSSL_SRC" "$OUT_ROOT"
           git clone --depth 1 https://boringssl.googlesource.com/boringssl "$BSSL_SRC"
-          test -f "$BSSL_SRC/include/openssl/spake2.h"
+          test -f "$BSSL_SRC/include/openssl/curve25519.h"
           mkdir -p "$OUT_ROOT"
           cp -r "$BSSL_SRC/include" "$OUT_ROOT/"
 
