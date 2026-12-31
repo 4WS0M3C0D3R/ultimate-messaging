@@ -38,12 +38,20 @@ jobs:
       - name: Export ANDROID_NDK_HOME
         run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
+      - name: Verify native pairing sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la feature-privileged/src/main/cpp/
+          test -f feature-privileged/src/main/cpp/adb_pairing_jni.cpp
+          test -f feature-privileged/src/main/cpp/pairing_client.cpp
+
       - name: Cache BoringSSL
         id: bssl-cache
         uses: actions/cache@v4
         with:
-          path: privileged/src/main/cpp/third_party/boringssl
-          key: ${{ runner.os }}-bssl-${{ hashFiles('privileged/src/main/cpp/CMakeLists.txt') }}
+          path: feature-privileged/src/main/cpp/third_party/boringssl
+          key: ${{ runner.os }}-bssl-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt') }}
 
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
@@ -52,7 +60,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update && sudo apt-get install -y ninja-build
           BSSL_SRC="$RUNNER_TEMP/boringssl-src"
-          OUT_ROOT="$GITHUB_WORKSPACE/privileged/src/main/cpp/third_party/boringssl"
+          OUT_ROOT="$GITHUB_WORKSPACE/feature-privileged/src/main/cpp/third_party/boringssl"
           git clone --depth 1 https://boringssl.googlesource.com/boringssl "$BSSL_SRC"
           mkdir -p "$OUT_ROOT"
           cp -r "$BSSL_SRC/include" "$OUT_ROOT/"

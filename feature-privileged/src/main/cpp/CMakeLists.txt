@@ -20,14 +20,24 @@ target_include_directories(adb_pairing PRIVATE
     "${BORINGSSL_ROOT}/include"
 )
 
+set(BSSL_CRYPTO_LIB "${BORINGSSL_ROOT}/${ANDROID_ABI}/libcrypto.a")
+set(BSSL_SSL_LIB "${BORINGSSL_ROOT}/${ANDROID_ABI}/libssl.a")
+
+if(NOT EXISTS "${BSSL_CRYPTO_LIB}")
+    message(FATAL_ERROR "Missing BoringSSL archive: ${BSSL_CRYPTO_LIB}")
+endif()
+if(NOT EXISTS "${BSSL_SSL_LIB}")
+    message(FATAL_ERROR "Missing BoringSSL archive: ${BSSL_SSL_LIB}")
+endif()
+
 add_library(bssl_crypto STATIC IMPORTED)
 set_target_properties(bssl_crypto PROPERTIES
-    IMPORTED_LOCATION "${BORINGSSL_ROOT}/${ANDROID_ABI}/libcrypto.a"
+    IMPORTED_LOCATION "${BSSL_CRYPTO_LIB}"
 )
 
 add_library(bssl_ssl STATIC IMPORTED)
 set_target_properties(bssl_ssl PROPERTIES
-    IMPORTED_LOCATION "${BORINGSSL_ROOT}/${ANDROID_ABI}/libssl.a"
+    IMPORTED_LOCATION "${BSSL_SSL_LIB}"
 )
 
 find_library(log-lib log)
