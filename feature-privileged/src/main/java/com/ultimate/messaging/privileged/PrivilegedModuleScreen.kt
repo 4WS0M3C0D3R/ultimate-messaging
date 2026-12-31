@@ -192,7 +192,14 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 }
                 else -> PrivilegedBridge.runShell(context, trimmed, transport = transport)
             }
-            val outPrompt = if (transport == ShellTransport.ROOT) "su>" else "${transport.name.lowercase()}>"
+            val outPrompt = if (
+                transport.name.equals("ROOT", ignoreCase = true) ||
+                transport.name.equals("SU", ignoreCase = true)
+            ) {
+                "su>"
+            } else {
+                "${transport.name.lowercase()}>"
+            }
             val block = res.fold(
                 onSuccess = { out -> "$outPrompt $trimmed\n${out.ifBlank { "(empty output)" }}" },
                 onFailure = { err -> "$outPrompt $trimmed\n[ERROR] ${err.message}" }
@@ -526,7 +533,8 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         }
         val promptLabel = when {
             isLocalMode -> "lsh>"
-            transport == ShellTransport.ROOT -> "su>"
+            transport.name.equals("ROOT", ignoreCase = true) ||
+                transport.name.equals("SU", ignoreCase = true) -> "su>"
             else -> "${transport.name.lowercase()}>"
         }
 
