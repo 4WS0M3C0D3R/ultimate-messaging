@@ -202,14 +202,20 @@ object WirelessAdbClient {
             val adbPubKey = encodeAdbPublicKey(cert, "ultimate@device")
             AdbDiagLog.log("NATIVE_PAIR", "host=$cleanHost pairPort=$pairingPort")
 
-            val rc = AdbNativePairing.nativePair(
+            val outcome = AdbNativePairing.pairWithDetails(
                 host = cleanHost,
                 port = pairingPort,
-                pairingCode = code,
-                adbPubKey = adbPubKey
+                pin = code,
+                adbPubkey = adbPubKey
             )
-            if (rc != 0) {
-                error("Native SPAKE2 pairing failed (code=$rc)")
+            AdbDiagLog.log(
+                "NATIVE_DETAIL",
+                "code=${outcome.code} stage=${outcome.stage} detail=${outcome.detail}"
+            )
+            if (outcome.code != 0) {
+                error(
+                    "Native SPAKE2 pairing failed (code=${outcome.code}, stage=${outcome.stage}): ${outcome.detail}"
+                )
             }
 
             updateConfig(context) { current ->

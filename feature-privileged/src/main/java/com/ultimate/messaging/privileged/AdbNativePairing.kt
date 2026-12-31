@@ -1,23 +1,60 @@
 package com.ultimate.messaging.privileged
 
+data class NativePairOutcome(
+    val code: Int,
+    val stage: String,
+    val detail: String
+)
+
 object AdbNativePairing {
     init {
         System.loadLibrary("adb_pairing")
     }
 
-    /**
-     * Performs AOSP Wireless ADB SPAKE2 + TLS-PSK pairing over native BoringSSL.
-     *
-     * @param host Target IP (e.g. "10.25.228.107" or "127.0.0.1")
-     * @param port Pairing port from _adb-tls-pairing._tcp
-     * @param pairingCode 6-digit PIN string
-     * @param adbPubKey AOSP android_pubkey_encode formatted bytes (base64 + " user@host\0")
-     * @return 0 on success, negative error code on failure (check logcat tag AdbPairingNative)
-     */
     external fun nativePair(
         host: String,
         port: Int,
-        pairingCode: String,
-        adbPubKey: ByteArray
+        pin: String,
+        adbPubkey: ByteArray
     ): Int
+
+    external fun nativePairDetailed(
+        host: String,
+        port: Int,
+        pin: String,
+        adbPubkey: ByteArray,
+        outStageAndDetail: Array<String?>
+    ): Int
+
+    fun pairWithDetails(
+        host: String,
+        port: Int,
+        pin: String,
+        adbPubkey: ByteArray
+    ): NativePairOutcome {
+        val outMeta = arrayOfNulls<String>(2)
+        val code = try {
+            nativePairDetailed(
+                host = host,
+                port = port,
+                pin = pin,
+                adbPubkey = adbPubkey,
+                outStageAndDetail = outMeta
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            outMeta[0] = "jni_fallback"
+            outMeta[1] = "nativePairDetailed missing; using nativePair"
+            nativePair(
+                host = host,
+                port = port,
+                pin = pin,
+                adbPubkey = adbPubkey
+            )
+        }
+        return NativePairOutcome(
+            code = code,
+            stage = outMeta[0].orEmpty().ifBlank { "unknown" },
+            detail = outMeta[1].orEmpty().ifBlank { "none" }
+        )
+    }
 }

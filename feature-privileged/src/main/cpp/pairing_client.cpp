@@ -39,6 +39,8 @@ constexpr uint8_t kMsgSpake2Msg = 0;
 constexpr uint8_t kMsgPeerInfo = 1;
 constexpr size_t kMaxPairingPayload = 1024 * 1024;
 
+thread_local std::string g_last_io_error;
+
 struct ScopedFd {
     int fd = -1;
     explicit ScopedFd(int f) : fd(f) {}
@@ -100,8 +102,12 @@ bool WriteAll(SSL* ssl, const uint8_t* data, size_t len) {
         int n = SSL_write(ssl, data + sent, static_cast<int>(len - sent));
         if (n <= 0) {
             const int ssl_err = SSL_get_error(ssl, n);
-            LOGE("SSL_write failed: ret=%d ssl_err=%d detail=%s",
-                 n, ssl_err, LastSslError().c_str());
+            const std::string detail = LastSslError();
+            g_last_io_error = "write " + std::to_string(sent) + "/" + std::to_string(len) +
+                              " ret=" + std::to_string(n) +
+                              " ssl_err=" + std::to_string(ssl_err) +
+                              " detail=" + detail;
+            LOGE("SSL_write failed: %s", g_last_io_error.c_str());
             return false;
         }
         sent += static_cast<size_t>(n);
@@ -116,8 +122,13 @@ bool ReadExact(SSL* ssl, uint8_t* data, size_t len) {
         if (n <= 0) {
             const int ssl_err = SSL_get_error(ssl, n);
             const unsigned long peek_err = ERR_peek_error();
-            LOGE("SSL_read failed: got=%zu/%zu ret=%d ssl_err=%d peek=0x%lx detail=%s",
-                 got, len, n, ssl_err, peek_err, LastSslError().c_str());
+            const std::string detail = LastSslError();
+            g_last_io_error = "read " + std::to_string(got) + "/" + std::to_string(len) +
+                              " ret=" + std::to_string(n) +
+                              " ssl_err=" + std::to_string(ssl_err) +
+                              " peek=0x" + std::to_string(peek_err) +
+                              " detail=" + detail;
+            LOGE("SSL_read failed: %s", g_last_io_error.c_str());
             return false;
         }
         got += static_cast<size_t>(n);
@@ -126,7 +137,10 @@ bool ReadExact(SSL* ssl, uint8_t* data, size_t len) {
 }
 
 bool SendPairingPacket(SSL* ssl, uint8_t type, const std::vector<uint8_t>& payload) {
-    if (payload.size() > kMaxPairingPayload) return false;
+    if (payload.size() > kMaxPairingPayload) {
+        g_last_io_error = "send payload too large: " + std::to_string(payload.size());
+        return false;
+    }
     const uint32_t payload_len = static_cast<uint32_t>(payload.size());
     uint8_t hdr[6];
     hdr[0] = kPairingPacketVersion;
@@ -145,13 +159,17 @@ bool RecvPairingPacket(SSL* ssl, uint8_t* out_type, std::vector<uint8_t>* out_pa
     std::memcpy(&be_len, hdr + 2, sizeof(be_len));
     uint32_t payload_len = ntohl(be_len);
     if (hdr[0] != kPairingPacketVersion) {
-        LOGE("Pairing header version mismatch: ver=%u type=%u len=%u",
-             hdr[0], hdr[1], payload_len);
+        g_last_io_error = "hdr ver=" + std::to_string(hdr[0]) +
+                          " type=" + std::to_string(hdr[1]) +
+                          " len=" + std::to_string(payload_len);
+        LOGE("Pairing header version mismatch: %s", g_last_io_error.c_str());
         return false;
     }
     *out_type = hdr[1];
     if (payload_len > kMaxPairingPayload) {
-        LOGE("Pairing payload too large: type=%u len=%u", hdr[1], payload_len);
+        g_last_io_error = "payload too large type=" + std::to_string(hdr[1]) +
+                          " len=" + std::to_string(payload_len);
+        LOGE("Pairing payload too large: %s", g_last_io_error.c_str());
         return false;
     }
     out_payload->resize(payload_len);
@@ -255,6 +273,8 @@ PairingResult MakeResult(PairingErrorCode code, const char* stage, const std::st
 } // namespace
 
 PairingResult RunSpake2Pairing(const PairingRequest& req) {
+    g_last_io_error.clear();
+
 #if !defined(HAVE_BORINGSSL_SPAKE2)
     (void)req;
     return MakeResult(
@@ -301,8 +321,8 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
 
     if (SSL_connect(ssl) <= 0) {
         const int ssl_err = SSL_get_error(ssl, -1);
-        std::string err = LastSslError();
-        LOGE("SSL_connect failed: ssl_err=%d detail=%s", ssl_err, err.c_str());
+        std::string err = "ssl_err=" + std::to_string(ssl_err) + " " + LastSslError();
+        LOGE("SSL_connect failed: %s", err.c_str());
         SSL_free(ssl);
         SSL_CTX_free(ctx);
         return MakeResult(PairingErrorCode::kTlsHandshakeFailed, "ssl_connect", err);
@@ -311,12 +331,14 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     const uint8_t* alpn_data = nullptr;
     unsigned int alpn_len = 0;
     SSL_get0_alpn_selected(ssl, &alpn_data, &alpn_len);
-    LOGI("TLS connected to %s:%u proto=%s alpn=%.*s",
+    const std::string alpn_str = (alpn_data && alpn_len > 0)
+        ? std::string(reinterpret_cast<const char*>(alpn_data), alpn_len)
+        : std::string("none");
+    LOGI("TLS connected to %s:%u proto=%s alpn=%s",
          req.host.c_str(),
          req.port,
          SSL_get_version(ssl),
-         static_cast<int>(alpn_len),
-         alpn_data ? reinterpret_cast<const char*>(alpn_data) : "none");
+         alpn_str.c_str());
 
     static constexpr char kLabel[] = "adb-label";
     uint8_t ekms[64]{};
@@ -370,26 +392,32 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
 
     std::vector<uint8_t> send_msg(our_msg, our_msg + our_msg_len);
     if (!SendPairingPacket(ssl, kMsgSpake2Msg, send_msg)) {
+        const std::string detail = g_last_io_error.empty() ? "socket write failed" : g_last_io_error;
         SPAKE2_CTX_free(spake);
         OPENSSL_cleanse(pw.data(), pw.size());
         OPENSSL_cleanse(ekms, sizeof(ekms));
         SSL_shutdown(ssl);
         SSL_free(ssl);
         SSL_CTX_free(ctx);
-        return MakeResult(PairingErrorCode::kSendSpake2Failed, "send_spake2", "socket write failed");
+        return MakeResult(PairingErrorCode::kSendSpake2Failed, "send_spake2", detail);
     }
 
     uint8_t peer_type = 0;
     std::vector<uint8_t> peer_msg;
     if (!RecvPairingPacket(ssl, &peer_type, &peer_msg) || peer_type != kMsgSpake2Msg) {
-        LOGE("recv_spake2 failed: peer_type=%u payload_len=%zu", peer_type, peer_msg.size());
+        const std::string detail =
+            "alpn=" + alpn_str +
+            " type=" + std::to_string(peer_type) +
+            " len=" + std::to_string(peer_msg.size()) +
+            (g_last_io_error.empty() ? "" : (" " + g_last_io_error));
+        LOGE("recv_spake2 failed: %s", detail.c_str());
         SPAKE2_CTX_free(spake);
         OPENSSL_cleanse(pw.data(), pw.size());
         OPENSSL_cleanse(ekms, sizeof(ekms));
         SSL_shutdown(ssl);
         SSL_free(ssl);
         SSL_CTX_free(ctx);
-        return MakeResult(PairingErrorCode::kRecvSpake2Failed, "recv_spake2", "bad or missing reply");
+        return MakeResult(PairingErrorCode::kRecvSpake2Failed, "recv_spake2", detail);
     }
 
     uint8_t key[SPAKE2_MAX_KEY_SIZE]{};
@@ -418,6 +446,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     }
 
     if (!SendPairingPacket(ssl, kMsgPeerInfo, peer_info_encrypted)) {
+        const std::string detail = g_last_io_error.empty() ? "write failed" : g_last_io_error;
         OPENSSL_cleanse(key, sizeof(key));
         SPAKE2_CTX_free(spake);
         OPENSSL_cleanse(pw.data(), pw.size());
@@ -425,12 +454,15 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         SSL_shutdown(ssl);
         SSL_free(ssl);
         SSL_CTX_free(ctx);
-        return MakeResult(PairingErrorCode::kSendPeerInfoFailed, "send_peer_info", "write failed");
+        return MakeResult(PairingErrorCode::kSendPeerInfoFailed, "send_peer_info", detail);
     }
 
     uint8_t ack_type = 0;
     std::vector<uint8_t> ack_payload;
     if (!RecvPairingPacket(ssl, &ack_type, &ack_payload) || ack_type != kMsgPeerInfo) {
+        const std::string detail =
+            "type=" + std::to_string(ack_type) +
+            (g_last_io_error.empty() ? " missing peer ack" : (" " + g_last_io_error));
         OPENSSL_cleanse(key, sizeof(key));
         SPAKE2_CTX_free(spake);
         OPENSSL_cleanse(pw.data(), pw.size());
@@ -438,7 +470,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         SSL_shutdown(ssl);
         SSL_free(ssl);
         SSL_CTX_free(ctx);
-        return MakeResult(PairingErrorCode::kRecvPeerInfoFailed, "recv_peer_info", "missing peer ack");
+        return MakeResult(PairingErrorCode::kRecvPeerInfoFailed, "recv_peer_info", detail);
     }
 
     LOGI("SPAKE2 + PeerInfo exchange completed for %s:%u", req.host.c_str(), req.port);
@@ -455,4 +487,4 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
 #endif
 }
 
-} // namespace adb::pairing[span_0](start_span)[span_0](end_span)[span_1](start_span)[span_1](end_span)
+} // namespace adb::pairing

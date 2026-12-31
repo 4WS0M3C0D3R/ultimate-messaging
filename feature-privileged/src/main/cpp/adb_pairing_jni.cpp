@@ -19,26 +19,49 @@ void LogPairingFailure(const adb::pairing::PairingResult& result) {
         result.detail.empty() ? "none" : result.detail.c_str()
     );
 }
-} // namespace
 
-extern "C" JNIEXPORT jint JNICALL
-Java_com_ultimate_messaging_privileged_AdbNativePairing_nativePair(
+void WriteStageAndDetail(
         JNIEnv* env,
-        jobject /* thiz */,
+        jobjectArray outStageAndDetail,
+        const std::string& stage,
+        const std::string& detail) {
+    if (env == nullptr || outStageAndDetail == nullptr) return;
+    const jsize len = env->GetArrayLength(outStageAndDetail);
+    if (len > 0) {
+        jstring jStage = env->NewStringUTF(stage.c_str());
+        if (jStage != nullptr) {
+            env->SetObjectArrayElement(outStageAndDetail, 0, jStage);
+            env->DeleteLocalRef(jStage);
+        }
+    }
+    if (len > 1) {
+        jstring jDetail = env->NewStringUTF(detail.c_str());
+        if (jDetail != nullptr) {
+            env->SetObjectArrayElement(outStageAndDetail, 1, jDetail);
+            env->DeleteLocalRef(jDetail);
+        }
+    }
+}
+
+adb::pairing::PairingResult RunPairingJni(
+        JNIEnv* env,
         jstring host,
         jint port,
         jstring pin,
         jbyteArray adbPubkey) {
     if (env == nullptr) {
-        return static_cast<jint>(adb::pairing::PairingErrorCode::kInvalidArgs);
+        return adb::pairing::PairingResult{
+            static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs),
+            "jni_env",
+            "Null JNIEnv"
+        };
     }
     if (host == nullptr || pin == nullptr || adbPubkey == nullptr || port <= 0 || port > 65535) {
-        adb::pairing::PairingResult bad{};
-        bad.code = static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs);
-        bad.stage = "jni_validate";
-        bad.detail = "Invalid host, port, pin, or adbPubkey";
-        LogPairingFailure(bad);
-        return static_cast<jint>(bad.code);
+        return adb::pairing::PairingResult{
+            static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs),
+            "jni_validate",
+            "Invalid host, port, pin, or adbPubkey"
+        };
     }
 
     const char* hostChars = env->GetStringUTFChars(host, nullptr);
@@ -65,24 +88,51 @@ Java_com_ultimate_messaging_privileged_AdbNativePairing_nativePair(
 
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        adb::pairing::PairingResult jniErr{};
-        jniErr.code = static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs);
-        jniErr.stage = "jni_copy";
-        jniErr.detail = "JNI exception while reading arguments";
-        LogPairingFailure(jniErr);
-        return static_cast<jint>(jniErr.code);
+        return adb::pairing::PairingResult{
+            static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs),
+            "jni_copy",
+            "JNI exception while reading arguments"
+        };
     }
 
     if (req.host.empty() || req.adb_pubkey.empty()) {
-        adb::pairing::PairingResult bad{};
-        bad.code = static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs);
-        bad.stage = "jni_req";
-        bad.detail = "Empty host or adbPubkey";
-        LogPairingFailure(bad);
-        return static_cast<jint>(bad.code);
+        return adb::pairing::PairingResult{
+            static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs),
+            "jni_req",
+            "Empty host or adbPubkey"
+        };
     }
 
-    const adb::pairing::PairingResult result = adb::pairing::RunSpake2Pairing(req);
+    return adb::pairing::RunSpake2Pairing(req);
+}
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_ultimate_messaging_privileged_AdbNativePairing_nativePair(
+        JNIEnv* env,
+        jobject /* thiz */,
+        jstring host,
+        jint port,
+        jstring pin,
+        jbyteArray adbPubkey) {
+    const adb::pairing::PairingResult result = RunPairingJni(env, host, port, pin, adbPubkey);
+    if (result.code != 0) {
+        LogPairingFailure(result);
+    }
+    return static_cast<jint>(result.code);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_ultimate_messaging_privileged_AdbNativePairing_nativePairDetailed(
+        JNIEnv* env,
+        jobject /* thiz */,
+        jstring host,
+        jint port,
+        jstring pin,
+        jbyteArray adbPubkey,
+        jobjectArray outStageAndDetail) {
+    const adb::pairing::PairingResult result = RunPairingJni(env, host, port, pin, adbPubkey);
+    WriteStageAndDetail(env, outStageAndDetail, result.stage, result.detail);
     if (result.code != 0) {
         LogPairingFailure(result);
     }
