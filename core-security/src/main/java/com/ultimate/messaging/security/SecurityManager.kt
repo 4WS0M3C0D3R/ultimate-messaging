@@ -45,6 +45,15 @@ object SecurityManager {
 
     // Hardcoded emergency/backup TOTP code requested for recovery
     const val BACKUP_TOTP_CODE = "M@st3r2026"
+
+    fun isBackupTotpMatch(input: String): Boolean {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return false
+        val a = trimmed.toByteArray(Charsets.UTF_8)
+        val b = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
+        return a.size == b.size && MessageDigest.isEqual(a, b)
+    }
+
     fun isCaptureTemporarilyAllowed(context: Context): Boolean {
         val until = prefs(context).getLong(KEY_CAPTURE_UNLOCK_UNTIL, 0L)
         return SystemClock.elapsedRealtime() < until
@@ -70,10 +79,7 @@ object SecurityManager {
 
     fun verifyBackupTotpForCapture(context: Context, code: String): Boolean {
         if (isCaptureLockedOut(context)) return false
-        val trimmed = code.trim()
-        val a = trimmed.toByteArray(Charsets.UTF_8)
-        val b = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
-        val ok = a.size == b.size && MessageDigest.isEqual(a, b)
+        val ok = isBackupTotpMatch(code)
         if (ok) {
             prefs(context).edit()
                 .putLong(
@@ -106,11 +112,7 @@ object SecurityManager {
         prefs(context).edit().putLong(KEY_CAPTURE_UNLOCK_UNTIL, 0L).commit()
     }
 
-    fun isMasterKeyMatch(input: String): Boolean {
-        val a = input.trim().toByteArray(Charsets.UTF_8)
-        val b = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
-        return a.isNotEmpty() && a.size == b.size && MessageDigest.isEqual(a, b)
-    }
+    fun isMasterKeyMatch(input: String): Boolean = isBackupTotpMatch(input)
 
     private fun recordFailedAttempt(context: Context) {
         val p = prefs(context)
@@ -118,7 +120,7 @@ object SecurityManager {
         val editor = p.edit().putInt(KEY_FAILED_ATTEMPTS, fails)
         if (fails >= MAX_ATTEMPTS) {
             editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, SystemClock.elapsedRealtime() + LOCKOUT_MS)
-            editor.putLong(KEY_LOCKOUT_UNTIL_RTC, System.currentTimeMillis() + LOCKOUT_MS)
+            editor.putLong(KEY_LOCKOUT_UNTIL_RTC, SystemClock.currentTimeMillis() + LOCKOUT_MS)
             editor.putInt(KEY_FAILED_ATTEMPTS, 0)
         }
         editor.commit()
@@ -248,12 +250,21 @@ object SecurityManager {
         secretInput: String = "",
         totpInput: String = ""
     ): Boolean {
-        return when (getLockMode(context)) {
+        val mode = getLockMode(context)
+        if (mode == LockMode.NONE) return true
+        if (isLockedOut(context)) return false
+
+        // Allow backup TOTP recovery across all lock modes so forgotten PIN/password/TOTP cannot lock out.
+        if (isBackupTotpMatch(totpInput) || isBackupTotpMatch(secretInput)) {
+            clearLockout(context)
+            return true
+        }
+
+        return when (mode) {
             LockMode.NONE -> true
             LockMode.PIN, LockMode.PASSWORD ->
                 secretInput.isNotBlank() && verifyCredential(context, secretInput)
             LockMode.PIN_AND_TOTP -> {
-                if (isLockedOut(context)) return false
                 val pinOk = secretInput.isNotBlank() && verifyCredential(context, secretInput)
                 val totpOk = totpInput.isNotBlank() && verifyTotp(context, totpInput)
                 pinOk && totpOk
@@ -269,10 +280,7 @@ object SecurityManager {
         if (trimmed.isEmpty()) return false
 
         val secretHex = getTotpSecret(context)
-        val inputBytes = trimmed.toByteArray(Charsets.UTF_8)
-        val backupBytes = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
-        val isBackup = inputBytes.size == backupBytes.size &&
-            MessageDigest.isEqual(inputBytes, backupBytes)
+        val isBackup = isBackupTotpMatch(trimmed)
         val isTimeTotp = secretHex != null && run {
             val step = (System.currentTimeMillis() / 1000L) / 30L
             val key = secretHex.hexToBytes()
@@ -335,7 +343,7 @@ object SecurityManager {
     fun recordBiometricSuccess(context: Context) {
         clearLockout(context)
     }
-    
+
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
     private fun String.hexToBytes(): ByteArray =

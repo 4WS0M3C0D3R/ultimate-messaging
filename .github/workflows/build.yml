@@ -51,7 +51,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: feature-privileged/src/main/cpp/third_party/boringssl
-          key: ${{ runner.os }}-bssl-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt') }}
+          key: ${{ runner.os }}-bssl-spake2-v2-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
 
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
@@ -61,7 +61,9 @@ jobs:
           sudo apt-get update && sudo apt-get install -y ninja-build
           BSSL_SRC="$RUNNER_TEMP/boringssl-src"
           OUT_ROOT="$GITHUB_WORKSPACE/feature-privileged/src/main/cpp/third_party/boringssl"
+          rm -rf "$BSSL_SRC" "$OUT_ROOT"
           git clone --depth 1 https://boringssl.googlesource.com/boringssl "$BSSL_SRC"
+          test -f "$BSSL_SRC/include/openssl/spake2.h"
           mkdir -p "$OUT_ROOT"
           cp -r "$BSSL_SRC/include" "$OUT_ROOT/"
 
@@ -98,7 +100,7 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == v* ]]; then
             TAG="$GITHUB_REF_NAME"
           else
-            TAG="v1.4.5-ci.${RUN_NUMBER}"
+            TAG="v1.5.53-ci.${RUN_NUMBER}"
           fi
           VER="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"

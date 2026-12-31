@@ -202,7 +202,7 @@ bool EncryptPeerInfoAead(
         return false;
     }
 
-    std::vector<uint8_t> ciphertext(plaintext.size() + EVP_AEAD_MAX_ overhead(aead));
+    std::vector<uint8_t> ciphertext(plaintext.size() + EVP_AEAD_MAX_OVERHEAD);
     size_t out_len = 0;
     int ok = EVP_AEAD_CTX_seal(
         &ctx,
