@@ -6,7 +6,6 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
-import java.util.ArrayDeque
 import java.util.Locale
 
 data class DiscoveredAdbEndpoint(
@@ -25,7 +24,12 @@ class WirelessAdbDiscovery(
     private val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var multicastLock: WifiManager.MulticastLock? = null
     private val listeners = mutableListOf<NsdManager.DiscoveryListener>()
-    private val resolveQueue = ArrayDeque<Pair<String, NsdServiceInfo>>()
+    private data class PendingResolve(
+        val serviceType: String,
+        val serviceInfo: NsdServiceInfo
+    )
+
+    private val resolveQueue = ArrayDeque<PendingResolve>()
     private var resolving = false
     private var lastPairingKey: String? = null
 
@@ -34,14 +38,16 @@ class WirelessAdbDiscovery(
 
     private fun enqueueResolve(serviceType: String, serviceInfo: NsdServiceInfo) {
         mainHandler.post {
-            resolveQueue.addLast(serviceType to serviceInfo)
+            resolveQueue.addLast(PendingResolve(serviceType, serviceInfo))
             drainResolveQueue()
         }
     }
 
     private fun drainResolveQueue() {
         if (resolving || listeners.isEmpty()) return
-        val (type, serviceInfo) = resolveQueue.removeFirstOrNull() ?: return
+        val pending = resolveQueue.removeFirstOrNull() ?: return
+        val type = pending.serviceType
+        val serviceInfo = pending.serviceInfo
         resolving = true
 
         @Suppress("DEPRECATION")
