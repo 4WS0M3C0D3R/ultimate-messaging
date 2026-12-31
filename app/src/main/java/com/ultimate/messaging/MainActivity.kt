@@ -81,6 +81,7 @@ import com.ultimate.messaging.security.SecurityManager
 import com.ultimate.messaging.specialsms.SpecialSmsCallbackReceiver
 import com.ultimate.messaging.specialsms.SpecialSmsScreen
 import com.ultimate.messaging.ui.UltimateTheme
+import com.ultimate.messaging.lab.PlmnDirectory
 
 class MainActivity : AppCompatActivity() {
     internal val tabRequestState = mutableStateOf(false)
