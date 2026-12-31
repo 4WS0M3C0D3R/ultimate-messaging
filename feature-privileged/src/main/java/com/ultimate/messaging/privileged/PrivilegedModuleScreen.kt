@@ -77,6 +77,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
 
     // Terminal state
     var transport by remember { mutableStateOf(ShellTransport.AUTO) }
+    var forceLocalShell by remember { mutableStateOf(false) }
     var commandInput by remember { mutableStateOf("id") }
     var terminalOutput by remember { mutableStateOf("") }
     var commandHistory by remember { mutableStateOf(listOf<String>()) }
@@ -153,10 +154,32 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         historyIndex = -1
         commandInput = ""
   
+        if (trimmed == "lsh" || trimmed.startsWith("lsh ")) {
+            val localCmd = trimmed.removePrefix("lsh").trim().ifEmpty { "id" }
+            val localRes = AdbDiagLog.execLocalShell(localCmd, context.filesDir)
+            appendTerminal(
+                localRes.fold(
+                    onSuccess = { "[LOCAL] $ $localCmd\n${it.ifBlank { "(empty output)" }}" },
+                    onFailure = { "[LOCAL] $ $localCmd\n[ERROR] ${it.message}" }
+                )
+            )
+            return
+        }
+  
+        if (forceLocalShell) {
+            val localRes = AdbDiagLog.execLocalShell(trimmed, context.filesDir)
+            appendTerminal(
+                localRes.fold(
+                    onSuccess = { "[LOCAL] $ $trimmed\n${it.ifBlank { "(empty output)" }}" },
+                    onFailure = { "[LOCAL] $ $trimmed\n[ERROR] ${it.message}" }
+                )
+            )
+            return
+        }
+  
         scope.launch {
             busy = true
             val res = when (transport) {
-                ShellTransport.LOCAL -> AdbDiagLog.execLocalShell(trimmed, context.filesDir)
                 ShellTransport.AUTO -> {
                     val primary = PrivilegedBridge.runShell(context, trimmed, transport = transport)
                     if (primary.isSuccess) {
@@ -538,6 +561,12 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     AdbDiagLog.clear()
                 }
             ) { Text("Clear") }
+  
+            FilterChip(
+                selected = forceLocalShell,
+                onClick = { forceLocalShell = !forceLocalShell },
+                label = { Text("lsh") }
+            )
 
             IconButton(
                 enabled = combinedConsole.isNotBlank(),
