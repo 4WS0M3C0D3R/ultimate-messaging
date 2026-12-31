@@ -349,10 +349,9 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 enabled = combinedConsole.isNotBlank(),
                 onClick = {
                     terminalOutput = ""
-                    AdbDiagLog.clear()
+                    runCatching { AdbDiagLog.clear() }
                 }
             ) { Text("Clear") }
-        }
 
         if (combinedConsole.isNotBlank()) {
             Card(
