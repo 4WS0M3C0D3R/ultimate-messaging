@@ -29,6 +29,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         )
 
         if (pin.length != 6 || host.isBlank() || port <= 0) {
+            AdbDiagLog.log("PAIR_INPUT_ERR", "host='$host' port=$port connectPort=$connectPort pinDigits=${pin.length}")
             WirelessAdbPairingNotifier.showError(
                 context = context,
                 host = host,
@@ -81,6 +82,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         connectPort: Int,
         pairingCode: String
     ): Boolean {
+        AdbDiagLog.log("RECEIVER_PAIR", "host=$host pairPort=$pairingPort connPort=$connectPort")
         val result = WirelessAdbClient.pair(
             context = context,
             host = host,
@@ -88,6 +90,8 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
             connectPort = connectPort,
             pairingCode = pairingCode
         )
+        result.onSuccess { msg -> AdbDiagLog.log("PAIR_OK", msg) }
+            .onFailure { err -> AdbDiagLog.log("PAIR_FAIL", "host=$host pairPort=$pairingPort", err) }
         return result.isSuccess
     }
 

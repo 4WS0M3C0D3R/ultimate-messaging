@@ -177,12 +177,17 @@ object WirelessAdbClient {
             require(pairingPort in 1..65535) { "Invalid pairing port: $pairingPort" }
             require(connectPort in 1..65535) { "Invalid connect port: $connectPort" }
 
-            val (privateKey, cert) = getOrCreateKeyEntry()
+            AdbDiagLog.log("PAIR_START", "host=$cleanHost pairPort=$pairingPort connectPort=$connectPort pinLen=${code.length}")
+            val (privateKey, cert) = getOrCreateKeyEntry().also {
+                AdbDiagLog.log("KEYSTORE", "alias=$KEYSTORE_ALIAS certSubject=${it.second.subjectX500Principal.name}")
+            }
             val sslContext = buildTrustAllSslContext(privateKey, cert)
 
             val rawSocket = Socket()
+            AdbDiagLog.log("TCP_CONNECT", "connecting to $cleanHost:$pairingPort (timeout=3000ms)")
             rawSocket.connect(InetSocketAddress(cleanHost, pairingPort), 3_000)
             rawSocket.soTimeout = 6_000
+            AdbDiagLog.log("TCP_OK", "local=${rawSocket.localSocketAddress} remote=${rawSocket.remoteSocketAddress}")
 
             val sslSocket = (sslContext.socketFactory.createSocket(
                 rawSocket,
@@ -191,8 +196,10 @@ object WirelessAdbClient {
                 true
             ) as SSLSocket).apply {
                 useClientMode = true
+                AdbDiagLog.log("TLS_HANDSHAKE", "protocols=${enabledProtocols.joinToString()}")
                 startHandshake()
             }
+            AdbDiagLog.log("TLS_OK", "protocol=${sslSocket.session.protocol} cipher=${sslSocket.session.cipherSuite}")
 
             sslSocket.use { tls ->
                 val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -219,6 +226,8 @@ object WirelessAdbClient {
             )
             saveConfig(context, updated)
             "Paired with $cleanHost:$pairingPort (key saved; connect port $connectPort)"
+        }.onFailure { err ->
+            AdbDiagLog.log("PAIR_ERR", "host=$host pairPort=$pairingPort connectPort=$connectPort", err)
         }
     }
 

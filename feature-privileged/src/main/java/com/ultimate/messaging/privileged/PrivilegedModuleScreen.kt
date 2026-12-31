@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,14 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     var transport by remember { mutableStateOf(ShellTransport.AUTO) }
     var commandInput by remember { mutableStateOf("id") }
     var terminalOutput by remember { mutableStateOf("") }
+    val diagEnabled by AdbDiagLog.enabled.collectAsState()
+    val diagLines by AdbDiagLog.lines.collectAsState()
+    val combinedConsole = remember(diagLines, terminalOutput) {
+        buildList {
+            if (diagLines.isNotEmpty()) add(diagLines.joinToString("\n"))
+            if (terminalOutput.isNotBlank()) add(terminalOutput)
+        }.joinToString("\n\n---\n\n")
+    }
 
     fun appendTerminal(line: String) {
         terminalOutput = if (terminalOutput.isBlank()) line else "$terminalOutput\n\n$line"
@@ -187,6 +196,19 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             )
             Text("Keep 'Paired' notification after success")
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { AdbDiagLog.setEnabled(!diagEnabled) }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = diagEnabled,
+                onCheckedChange = { checked -> AdbDiagLog.setEnabled(checked) }
+            )
+            Text("Show debug info")
+        }
 
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -197,16 +219,25 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 onClick = {
                     scope.launch {
                         busy = true
+                        val pPort = pairingPortText.toIntOrNull() ?: 37099
+                        val cPort = connectPortText.toIntOrNull() ?: 5555
+                        AdbDiagLog.log("UI_PAIR", "host=$host pairPort=$pPort connPort=$cPort")
                         val res = WirelessAdbClient.pair(
                             context = context,
                             host = host,
-                            pairingPort = pairingPortText.toIntOrNull() ?: 37099,
-                            connectPort = connectPortText.toIntOrNull() ?: 5555,
+                            pairingPort = pPort,
+                            connectPort = cPort,
                             pairingCode = pairingCode
                         )
                         val msg = res.fold(
-                            onSuccess = { it },
-                            onFailure = { "Pair failed: ${it.message}" }
+                            onSuccess = {
+                                AdbDiagLog.log("UI_PAIR_OK", it)
+                                it
+                            },
+                            onFailure = {
+                                AdbDiagLog.log("UI_PAIR_FAIL", "host=$host pairPort=$pPort", it)
+                                "Pair failed: ${it.message}"
+                            }
                         )
                         statusText = msg
                         appendTerminal("[PAIR] $msg")
@@ -315,18 +346,21 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             ) { Text("Run") }
 
             OutlinedButton(
-                enabled = terminalOutput.isNotBlank(),
-                onClick = { terminalOutput = "" }
+                enabled = combinedConsole.isNotBlank(),
+                onClick = {
+                    terminalOutput = ""
+                    AdbDiagLog.clear()
+                }
             ) { Text("Clear") }
         }
 
-        if (terminalOutput.isNotBlank()) {
+        if (combinedConsole.isNotBlank()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 Text(
-                    text = terminalOutput,
+                    text = combinedConsole,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(12.dp)
