@@ -3,13 +3,13 @@ package com.ultimate.messaging.privileged
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.InputStream
-import java.io.OutputStream
+import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -21,8 +21,7 @@ import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.X509Certificate
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
+import java.security.interfaces.RSAPublicKey
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -54,11 +53,6 @@ object WirelessAdbClient {
     private const val CMD_WRTE = 0x45545257
     private const val CMD_OKAY = 0x59414b4f
     private const val CMD_CLSE = 0x45534c43
-
-    // ADB pairing framing types
-    private const val PAIRING_PACKET_VERSION = 1
-    private const val PAIRING_MSG_SPAKE2_MSG = 0
-    private const val PAIRING_MSG_PEER_INFO = 1
 
     fun loadConfig(context: Context): WirelessAdbConfig {
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -113,7 +107,39 @@ object WirelessAdbClient {
         return kp.private to cert
     }
 
-    private fun buildTrustAllSslContext(privateKey: PrivateKey, cert: X509Certificate): SSLContext {
+    private fun encodeAdbPublicKey(cert: X509Certificate, identity: String): ByteArray {
+        val rsaPub = cert.publicKey as? RSAPublicKey
+            ?: error("ADB auth requires an RSA public key")
+        val modulus = rsaPub.modulus
+        val bitLength = modulus.bitLength()
+        require(bitLength == 2048) { "Expected 2048-bit RSA key for ADB pubkey, got $bitLength" }
+
+        val words = 64 // 2048 / 32
+        val mask = BigInteger.ONE.shiftLeft(32).subtract(BigInteger.ONE)
+        val r32 = BigInteger.ONE.shiftLeft(32)
+        val n0inv = modulus.mod(r32).modInverse(r32).negate().mod(r32)
+        val rr = BigInteger.ONE.shiftLeft(4096).mod(modulus)
+
+        val buf = ByteBuffer.allocate(4 + 4 + words * 4 + words * 4).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(words)
+        buf.putInt(n0inv.toInt())
+
+        var modRem = modulus
+        repeat(words) {
+            buf.putInt(modRem.and(mask).toInt())
+            modRem = modRem.shiftRight(32)
+        }
+        var rrRem = rr
+        repeat(words) {
+            buf.putInt(rrRem.and(mask).toInt())
+            rrRem = rrRem.shiftRight(32)
+        }
+
+        val b64 = Base64.encodeToString(buf.array(), Base64.NO_WRAP)
+        return "$b64 $identity\u0000".toByteArray(Charsets.UTF_8)
+    }
+
+    private fun buildTrustAllSslContext(): SSLContext {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
             init(ks, null)
@@ -126,47 +152,6 @@ object WirelessAdbClient {
         return SSLContext.getInstance("TLS").apply {
             init(kmf.keyManagers, trustAll, SecureRandom())
         }
-    }
-
-    private fun buildPairingSslContext(): SSLContext {
-        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        })
-        return SSLContext.getInstance("TLS").apply {
-            init(null, trustAll, SecureRandom())
-        }
-    }
-
-    private fun derivePairingKey(code: String, salt: ByteArray): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(code.trim().toByteArray(Charsets.UTF_8), "HmacSHA256"))
-        return mac.doFinal(salt)
-    }
-
-    private fun writePairingPacket(out: OutputStream, type: Int, payload: ByteArray) {
-        val header = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-            .putInt(PAIRING_PACKET_VERSION)
-            .putInt(payload.size)
-            .array()
-        val typeByte = byteArrayOf(type.toByte())
-        out.write(header)
-        out.write(typeByte)
-        out.write(payload)
-        out.flush()
-    }
-
-    private fun readPairingPacket(input: InputStream): Pair<Int, ByteArray> {
-        val din = DataInputStream(input)
-        val version = din.readInt()
-        val length = din.readInt()
-        require(version == PAIRING_PACKET_VERSION) { "Unsupported ADB pairing packet version: $version" }
-        require(length in 1..(1024 * 1024)) { "Invalid ADB pairing payload length: $length" }
-        val type = din.readByte().toInt() and 0xFF
-        val payload = ByteArray(length - 1)
-        din.readFully(payload)
-        return type to payload
     }
 
     suspend fun pair(
@@ -189,48 +174,17 @@ object WirelessAdbClient {
             val (_, cert) = getOrCreateKeyEntry().also {
                 AdbDiagLog.log("KEYSTORE", "alias=$KEYSTORE_ALIAS certSubject=${it.second.subjectX500Principal.name}")
             }
-            val sslContext = buildPairingSslContext()
-            val rawSocket = Socket()
-            AdbDiagLog.log("TCP_CONNECT", "connecting to $cleanHost:$pairingPort (timeout=3000ms)")
-            rawSocket.connect(InetSocketAddress(cleanHost, pairingPort), 3_000)
-            rawSocket.soTimeout = 6_000
-            AdbDiagLog.log("TCP_OK", "local=${rawSocket.localSocketAddress} remote=${rawSocket.remoteSocketAddress}")
+            val adbPubKey = encodeAdbPublicKey(cert, "ultimate@device")
+            AdbDiagLog.log("NATIVE_PAIR", "host=$cleanHost pairPort=$pairingPort")
 
-            val sslSocket = (sslContext.socketFactory.createSocket(
-                rawSocket,
-                cleanHost,
-                pairingPort,
-                true
-            ) as SSLSocket).apply {
-                useClientMode = true
-                val pskCiphers = enabledCipherSuites.filter { it.contains("PSK", ignoreCase = true) }
-                AdbDiagLog.log("TLS_HANDSHAKE", "protocols=${enabledProtocols.joinToString()} pskCount=${pskCiphers.size}")
-                if (pskCiphers.isEmpty()) {
-                    close()
-                    throw UnsupportedOperationException(
-                        "Android JSSE/Conscrypt has no TLS-PSK cipher suites for SPAKE2 pairing; pair once via `adb pair $cleanHost:$pairingPort` or use root/su transport."
-                    )
-                }
-                enabledCipherSuites = pskCiphers.toTypedArray()
-                startHandshake()
-            }
-            AdbDiagLog.log("TLS_OK", "protocol=${sslSocket.session.protocol} cipher=${sslSocket.session.cipherSuite}")
-
-            sslSocket.use { tls ->
-                val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
-                val macTag = derivePairingKey(code, nonce)
-                writePairingPacket(tls.outputStream, PAIRING_MSG_SPAKE2_MSG, nonce + macTag)
-
-                val (respType, respPayload) = readPairingPacket(tls.inputStream)
-                if (respType != PAIRING_MSG_SPAKE2_MSG && respType != PAIRING_MSG_PEER_INFO) {
-                    error("Unexpected ADB pairing response type: $respType")
-                }
-                if (respPayload.size < 16) {
-                    error("ADB pairing rejected by daemon (short response: ${respPayload.size} bytes)")
-                }
-
-                val peerInfo = "host::ultimate-messaging".toByteArray(Charsets.UTF_8)
-                writePairingPacket(tls.outputStream, PAIRING_MSG_PEER_INFO, peerInfo)
+            val rc = AdbNativePairing.nativePair(
+                host = cleanHost,
+                port = pairingPort,
+                pairingCode = code,
+                adbPubKey = adbPubKey
+            )
+            if (rc != 0) {
+                error("Native SPAKE2 pairing failed (code=$rc)")
             }
 
             val updated = WirelessAdbConfig(
@@ -283,7 +237,7 @@ object WirelessAdbClient {
                     error("Wireless ADB unreachable at ${cfg.host}:${cfg.connectPort}")
                 }
                 val (privateKey, cert) = getOrCreateKeyEntry()
-                val sslContext = buildTrustAllSslContext(privateKey, cert)
+                val sslContext = buildTrustAllSslContext()
 
                 val tlsSocket = runCatching {
                     val rawTls = Socket().apply {
@@ -307,10 +261,8 @@ object WirelessAdbClient {
                 }
 
                 val socket: Socket = tlsSocket ?: run {
-                    // Only attempt legacy unencrypted ADB if TLS itself couldn't be negotiated
-                    // and the device is not already paired for TLS Wireless ADB.
                     if (cfg.paired) {
-                        error("Wireless ADB TLS handshake failed on ${cfg.host}:${cfg.connectPort}; re-pair via adb pair or verify authorized key.")
+                        error("Wireless ADB TLS handshake failed on ${cfg.host}:${cfg.connectPort}; re-pair or verify authorized key.")
                     }
                     AdbDiagLog.log("EXEC_PLAIN_FALLBACK", "${cfg.host}:${cfg.connectPort}")
                     Socket().apply {
@@ -342,8 +294,7 @@ object WirelessAdbClient {
                                     }.sign()
                                     writeAdbMessage(dout, CMD_AUTH, 2, 0, sig)
                                 } else {
-                                    val pubKey = (cert.encoded.toString(Charsets.UTF_8) + "\u0000")
-                                        .toByteArray(Charsets.UTF_8)
+                                    val pubKey = encodeAdbPublicKey(cert, "ultimate@device")
                                     writeAdbMessage(dout, CMD_AUTH, 3, 0, pubKey)
                                 }
                             }

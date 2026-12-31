@@ -30,6 +30,44 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Set up Android SDK, NDK, and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: '27.2.12479018'
+          cmake-version: '3.22.1'
+
+      - name: Cache BoringSSL
+        id: bssl-cache
+        uses: actions/cache@v4
+        with:
+          path: privileged/src/main/cpp/third_party/boringssl
+          key: ${{ runner.os }}-bssl-${{ hashFiles('privileged/src/main/cpp/CMakeLists.txt') }}
+
+      - name: Build BoringSSL for Android ABIs
+        if: steps.bssl-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          BSSL_SRC="$RUNNER_TEMP/boringssl-src"
+          OUT_ROOT="$GITHUB_WORKSPACE/privileged/src/main/cpp/third_party/boringssl"
+          git clone --depth 1 https://boringssl.googlesource.com/boringssl "$BSSL_SRC"
+          mkdir -p "$OUT_ROOT"
+          cp -r "$BSSL_SRC/include" "$OUT_ROOT/"
+
+          for ABI in arm64-v8a armeabi-v7a; do
+            BUILD_DIR="$RUNNER_TEMP/bssl-build-$ABI"
+            cmake -S "$BSSL_SRC" -B "$BUILD_DIR" -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$ABI" \
+              -DANDROID_PLATFORM=android-29 \
+              -DCMAKE_BUILD_TYPE=Release
+            cmake --build "$BUILD_DIR" --target crypto ssl
+            mkdir -p "$OUT_ROOT/$ABI"
+            find "$BUILD_DIR" -name "libcrypto.a" -exec cp {} "$OUT_ROOT/$ABI/" \;
+            find "$BUILD_DIR" -name "libssl.a" -exec cp {} "$OUT_ROOT/$ABI/" \;
+          done
+
       - name: Decode signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
