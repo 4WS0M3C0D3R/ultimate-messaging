@@ -285,13 +285,13 @@ object WirelessAdbClient {
                 val (privateKey, cert) = getOrCreateKeyEntry()
                 val sslContext = buildTrustAllSslContext(privateKey, cert)
 
-                val rawSocket = Socket()
-                rawSocket.connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
-                rawSocket.soTimeout = 10_000
-
-                val socket: Socket = runCatching {
+                val tlsSocket = runCatching {
+                    val rawTls = Socket().apply {
+                        connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
+                        soTimeout = 10_000
+                    }
                     (sslContext.socketFactory.createSocket(
-                        rawSocket,
+                        rawTls,
                         cfg.host,
                         cfg.connectPort,
                         true
@@ -302,8 +302,21 @@ object WirelessAdbClient {
                         AdbDiagLog.log("EXEC_TLS_OK", "${cfg.host}:${cfg.connectPort} proto=${it.session.protocol}")
                     }
                 }.getOrElse { err ->
-                    AdbDiagLog.log("EXEC_TLS_FALLBACK", "${cfg.host}:${cfg.connectPort}", err)
-                    rawSocket
+                    AdbDiagLog.log("EXEC_TLS_FAIL", "${cfg.host}:${cfg.connectPort}", err)
+                    null
+                }
+
+                val socket: Socket = tlsSocket ?: run {
+                    // Only attempt legacy unencrypted ADB if TLS itself couldn't be negotiated
+                    // and the device is not already paired for TLS Wireless ADB.
+                    if (cfg.paired) {
+                        error("Wireless ADB TLS handshake failed on ${cfg.host}:${cfg.connectPort}; re-pair via adb pair or verify authorized key.")
+                    }
+                    AdbDiagLog.log("EXEC_PLAIN_FALLBACK", "${cfg.host}:${cfg.connectPort}")
+                    Socket().apply {
+                        connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
+                        soTimeout = 10_000
+                    }
                 }
 
                 socket.use { sock ->

@@ -13,7 +13,7 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 
 object WirelessAdbPairingNotifier {
-    const val CHANNEL_ID = "wireless_adb_pairing"
+    const val CHANNEL_ID = "wireless_adb_pairing_v2"
     const val EXTRA_CONNECT_PORT = "com.ultimate.messaging.privileged.extra.CONNECT_PORT"
     private const val NOTIFICATION_ID = 4192
     private const val PREFS_NAME = "wireless_adb_pairing_prefs"
