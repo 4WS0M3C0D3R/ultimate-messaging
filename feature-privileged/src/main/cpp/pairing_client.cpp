@@ -7,10 +7,16 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/hkdf.h>
-#include <openssl/spake2.h>
 #include <openssl/ssl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#if defined(__has_include)
+#  if __has_include(<openssl/spake2.h>)
+#    include <openssl/spake2.h>
+#    define HAVE_BORINGSSL_SPAKE2 1
+#  endif
+#endif
 
 #include <cstring>
 #include <vector>
@@ -23,6 +29,7 @@ namespace adb::pairing {
 namespace {
 
 constexpr uint8_t kPairingPacketVersion = 1;
+#if defined(HAVE_BORINGSSL_SPAKE2)
 constexpr uint8_t kMsgSpake2Msg = 0;
 constexpr uint8_t kMsgPeerInfo = 1;
 
@@ -108,10 +115,16 @@ bool RecvPairingPacket(SSL* ssl, uint8_t* out_type, std::vector<uint8_t>* out_pa
     if (payload_len > 0 && !ReadExact(ssl, out_payload->data(), payload_len)) return false;
     return true;
 }
+#endif
 
 } // namespace
 
 PairingResult RunSpake2Pairing(const PairingRequest& req) {
+#if !defined(HAVE_BORINGSSL_SPAKE2)
+    (void)req;
+    LOGE("openssl/spake2.h is not available in this BoringSSL build");
+    return {-20, "SPAKE2 header unavailable in BoringSSL include tree"};
+#else
     if (req.pin.size() != 6) {
         return {-10, "Invalid PIN length"};
     }
@@ -253,6 +266,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     SSL_CTX_free(ctx);
 
     return {0, "OK"};
+#endif
 }
 
 } // namespace adb::pairing
