@@ -1,6 +1,11 @@
 package com.ultimate.messaging.privileged
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +31,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 
 @Composable
@@ -51,6 +56,8 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
 
     val initialCfg = remember { WirelessAdbClient.loadConfig(context) }
     val busConfig by WirelessAdbBus.config.collectAsState()
+    val latestPairing by WirelessAdbBus.latestPairingEndpoint.collectAsState()
+    val latestConnect by WirelessAdbBus.latestConnectEndpoint.collectAsState()
 
     var host by remember { mutableStateOf(initialCfg.host) }
     var connectPortText by remember { mutableStateOf(initialCfg.connectPort.toString()) }
@@ -75,6 +82,27 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             if (diagLines.isNotEmpty()) add(diagLines.joinToString("\n"))
             if (terminalOutput.isNotBlank()) add(terminalOutput)
         }.joinToString("\n\n---\n\n")
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            WirelessAdbDiscoveryService.start(context)
+        }
+    }
+
+    fun ensureDiscoveryServiceStarted() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        WirelessAdbDiscoveryService.start(context)
     }
 
     fun appendTerminal(line: String) {
@@ -108,6 +136,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
 
     LaunchedEffect(Unit) {
         AdbDiagLog.init(context)
+        ensureDiscoveryServiceStarted()
         refreshProbe(checkRoot = false)
     }
 
@@ -116,6 +145,24 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         if (busConfig.connectPort in 1..65535) connectPortText = busConfig.connectPort.toString()
         if (busConfig.pairingPort in 1..65535 && !pairingPortLockedByUser) {
             pairingPortText = busConfig.pairingPort.toString()
+        }
+    }
+
+    LaunchedEffect(latestPairing) {
+        latestPairing?.let { ep ->
+            if (ep.host.isNotBlank()) host = ep.host
+            if (ep.port in 1..65535 && !pairingPortLockedByUser) {
+                pairingPortText = ep.port.toString()
+            }
+        }
+    }
+
+    LaunchedEffect(latestConnect) {
+        latestConnect?.let { ep ->
+            if (ep.host.isNotBlank()) host = ep.host
+            if (ep.port in 1..65535) {
+                connectPortText = ep.port.toString()
+            }
         }
     }
 
@@ -137,14 +184,6 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
-    }
-
-    DisposableEffect(context) {
-        val discovery = WirelessAdbDiscovery(context) { endpoint ->
-            WirelessAdbBus.emitEndpoint(endpoint)
-        }
-        discovery.start()
-        onDispose { discovery.stop() }
     }
 
     Column(

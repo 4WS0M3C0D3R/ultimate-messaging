@@ -31,15 +31,20 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         )
 
         if (savedConfig.pairingPort > 0 && port > 0 && port != savedConfig.pairingPort) {
+            val latestPort = savedConfig.pairingPort
             AdbDiagLog.log(
                 "PAIR_STALE_PORT",
-                "intentPort=$port savedPort=${savedConfig.pairingPort} host=$host"
+                "intentPort=$port savedPort=$latestPort host=$host"
             )
+            WirelessAdbClient.updateConfig(context) { current ->
+                current.copy(host = host, connectPort = connectPort, pairingPort = latestPort)
+            }
+            WirelessAdbPairingNotifier.showPairingPrompt(context, host, latestPort)
             WirelessAdbPairingNotifier.showError(
                 context = context,
                 host = host,
-                port = savedConfig.pairingPort,
-                message = "Port rotated to ${savedConfig.pairingPort} — enter PIN again"
+                port = latestPort,
+                message = "Port rotated to $latestPort — enter PIN again"
             )
             return
         }
