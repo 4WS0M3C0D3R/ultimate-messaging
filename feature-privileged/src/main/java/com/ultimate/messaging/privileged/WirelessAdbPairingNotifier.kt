@@ -18,11 +18,11 @@ object WirelessAdbPairingNotifier {
     private const val NOTIFICATION_ID = 4192
     private const val PREFS_NAME = "wireless_adb_pairing_prefs"
     private const val KEY_KEEP_PAIRED_NOTIFICATION = "keep_paired_notification"
+    private const val KEY_ACTIVE_PAIR_TAG = "active_pair_tag"
+    private const val KEY_ACTIVE_PAIR_PORT = "active_pair_port"
+    private const val KEY_ACTIVE_REQ_CODE = "active_req_code"
 
-    @Volatile
-    private var lastNotifiedPort: Int? = null
-    @Volatile
-    private var lastRequestCode: Int? = null
+    private fun pairTag(port: Int) = "pair_$port"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -43,12 +43,17 @@ object WirelessAdbPairingNotifier {
         ensureChannel(context)
 
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        val previousPort = lastNotifiedPort
-        val previousRequestCode = lastRequestCode
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val previousPort = prefs.getInt(KEY_ACTIVE_PAIR_PORT, -1).takeIf { it > 0 }
+        val previousTag = prefs.getString(KEY_ACTIVE_PAIR_TAG, null)
+        val previousRequestCode = prefs.getInt(KEY_ACTIVE_REQ_CODE, -1).takeIf { it > 0 }
+
+        val currentTag = pairTag(port)
         val requestCode = NOTIFICATION_ID xor port
 
         // Force full shade teardown on port rotation so old RemoteInput extras never linger
         if (previousPort != null && previousPort != port) {
+            previousTag?.let { nm.cancel(it, NOTIFICATION_ID) }
             nm.cancel(NOTIFICATION_ID)
             nm.cancel(NOTIFICATION_ID + 1)
             previousRequestCode?.let { oldCode ->
@@ -109,9 +114,13 @@ object WirelessAdbPairingNotifier {
             .addAction(replyAction)
             .build()
 
-        lastNotifiedPort = port
-        lastRequestCode = requestCode
-        nm.notify(NOTIFICATION_ID, notification)
+        prefs.edit()
+            .putInt(KEY_ACTIVE_PAIR_PORT, port)
+            .putString(KEY_ACTIVE_PAIR_TAG, currentTag)
+            .putInt(KEY_ACTIVE_REQ_CODE, requestCode)
+            .apply()
+
+        nm.notify(currentTag, NOTIFICATION_ID, notification)
     }
 
     fun showPaired(context: Context, host: String, port: Int) {
@@ -119,6 +128,8 @@ object WirelessAdbPairingNotifier {
         ensureChannel(context)
 
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.getString(KEY_ACTIVE_PAIR_TAG, null)?.let { nm.cancel(it, NOTIFICATION_ID) }
         nm.cancel(NOTIFICATION_ID + 1)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -130,8 +141,12 @@ object WirelessAdbPairingNotifier {
             .setAutoCancel(true)
             .build()
 
-        lastNotifiedPort = null
-        lastRequestCode = null
+        prefs.edit()
+            .remove(KEY_ACTIVE_PAIR_TAG)
+            .remove(KEY_ACTIVE_PAIR_PORT)
+            .remove(KEY_ACTIVE_REQ_CODE)
+            .apply()
+
         nm.notify(NOTIFICATION_ID, notification)
     }
 
@@ -168,9 +183,14 @@ object WirelessAdbPairingNotifier {
     }
 
     fun dismiss(context: Context) {
-        lastNotifiedPort = null
-        lastRequestCode = null
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.getString(KEY_ACTIVE_PAIR_TAG, null)?.let { nm.cancel(it, NOTIFICATION_ID) }
+        prefs.edit()
+            .remove(KEY_ACTIVE_PAIR_TAG)
+            .remove(KEY_ACTIVE_PAIR_PORT)
+            .remove(KEY_ACTIVE_REQ_CODE)
+            .apply()
         nm.cancel(NOTIFICATION_ID)
         nm.cancel(NOTIFICATION_ID + 1)
     }
