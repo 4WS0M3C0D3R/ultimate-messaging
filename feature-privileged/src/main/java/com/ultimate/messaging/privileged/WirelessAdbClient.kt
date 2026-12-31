@@ -115,11 +115,9 @@ object WirelessAdbClient {
     }
 
     private fun buildTrustAllSslContext(privateKey: PrivateKey, cert: X509Certificate): SSLContext {
-        val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
-        val password = "adb".toCharArray()
-        ks.setKeyEntry("client", privateKey, password, arrayOf(cert))
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(ks, password)
+            init(ks, null)
         }
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit

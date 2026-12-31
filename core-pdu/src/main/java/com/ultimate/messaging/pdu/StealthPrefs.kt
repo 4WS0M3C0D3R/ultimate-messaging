@@ -9,7 +9,7 @@ enum class StealthTarget(val id: String, val label: String) {
     LAB("lab", "Delivery Report Lab"),
     SPECIAL_SMS("special_sms", "Special SMS / WAP-Push"),
     CALL("call", "Call Lab"),
-    PRIVILEGED("privileged", "Root / Shizuku Tools"),
+    PRIVILEGED("privileged", "Root / WL-ADB Tools"),
     BROADCAST_TELEMETRY("broadcast_telemetry", "Broadcast & Cell Telemetry")
 }
 

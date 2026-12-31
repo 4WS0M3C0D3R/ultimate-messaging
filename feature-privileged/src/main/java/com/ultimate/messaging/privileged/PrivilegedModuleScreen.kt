@@ -11,6 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +46,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     val initialCfg = remember { WirelessAdbClient.loadConfig(context) }
@@ -339,7 +346,10 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth()
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Button(
                 enabled = !busy && commandInput.isNotBlank(),
                 onClick = { executeCommand(commandInput) }
@@ -352,6 +362,19 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     AdbDiagLog.clear()
                 }
             ) { Text("Clear") }
+
+            IconButton(
+                enabled = combinedConsole.isNotBlank(),
+                onClick = {
+                    clipboardManager.setText(AnnotatedString(combinedConsole))
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = "Copy"
+                )
+            }
         }
 
         if (combinedConsole.isNotBlank()) {

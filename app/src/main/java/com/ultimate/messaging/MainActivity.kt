@@ -664,7 +664,7 @@ private fun UltimateMessagingShell(
         add(Triple("Messages", Icons.Rounded.ChatBubble, 0))
         if (!(labHidden && specialSmsHidden)) add(Triple("Lab", Icons.Rounded.Science, 1))
         if (!callHidden) add(Triple("Call", Icons.Rounded.Call, 2))
-        if (!privilegedHidden) add(Triple("Root/Shizuku", Icons.Rounded.Security, 3))
+        if (!privilegedHidden) add(Triple("Root/WL-ADB", Icons.Rounded.Security, 3))
         add(Triple("About", Icons.Rounded.Info, 4))
     }
 
