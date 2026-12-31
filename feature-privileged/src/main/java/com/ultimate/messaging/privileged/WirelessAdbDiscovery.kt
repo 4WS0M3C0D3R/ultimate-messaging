@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import kotlin.collections.ArrayDeque
 import java.util.Locale
 
 data class DiscoveredAdbEndpoint(
@@ -102,7 +103,12 @@ class WirelessAdbDiscovery(
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
                 override fun onDiscoveryStopped(serviceType: String) = Unit
-                override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                    val lostType = normalizeType(serviceInfo.serviceType).ifEmpty { normalizeType(type) }
+                    if (lostType.contains("pairing")) {
+                        mainHandler.post { lastPairingKey = null }
+                    }
+                }
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     enqueueResolve(type, serviceInfo)

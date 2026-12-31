@@ -54,6 +54,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     var connectPortText by remember { mutableStateOf(initialCfg.connectPort.toString()) }
     var pairingPortText by remember { mutableStateOf(initialCfg.pairingPort.toString()) }
     var pairingCode by remember { mutableStateOf("") }
+    var pairingPortLockedByUser by remember { mutableStateOf(false) }
     var keepPairedNotification by remember {
         mutableStateOf(WirelessAdbPairingNotifier.isKeepPairedNotificationEnabled(context))
     }
@@ -107,12 +108,27 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         refreshProbe(checkRoot = false)
     }
 
+    LaunchedEffect(Unit) {
+        AdbDiagLog.init(context)
+        refreshProbe(checkRoot = false)
+    }
+
     DisposableEffect(context) {
         val discovery = WirelessAdbDiscovery(context) { endpoint ->
-            host = endpoint.host
+            if (endpoint.host.isNotBlank()) host = endpoint.host
+            val type = endpoint.serviceType.trim().trim('.').lowercase()
             when {
-                endpoint.serviceType.contains("pairing") -> pairingPortText = endpoint.port.toString()
-                endpoint.serviceType.contains("connect") -> connectPortText = endpoint.port.toString()
+                (type.contains("_adb-tls-pairing._tcp") || type.contains("pairing")) &&
+                    !pairingPortLockedByUser &&
+                    endpoint.port in 1..65535 -> {
+                    pairingPortText = endpoint.port.toString()
+                    AdbDiagLog.log("MDNS_PAIR", "${endpoint.host}:${endpoint.port} type=${endpoint.serviceType}")
+                }
+                (type.contains("_adb-tls-connect._tcp") || type.contains("connect")) &&
+                    endpoint.port in 1..65535 -> {
+                    connectPortText = endpoint.port.toString()
+                    AdbDiagLog.log("MDNS_CONN", "${endpoint.host}:${endpoint.port} type=${endpoint.serviceType}")
+                }
             }
         }
         discovery.start()
@@ -163,7 +179,11 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = pairingPortText,
-                onValueChange = { pairingPortText = it.filter(Char::isDigit) },
+                onValueChange = { raw ->
+                    val digits = raw.filter(Char::isDigit)
+                    pairingPortText = digits
+                    pairingPortLockedByUser = digits.isNotEmpty()
+                },
                 label = { Text("Pair Port") },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
