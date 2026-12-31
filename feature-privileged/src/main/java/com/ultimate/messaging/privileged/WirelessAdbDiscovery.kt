@@ -6,6 +6,8 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import java.util.ArrayDeque
+import java.util.Locale
 
 data class DiscoveredAdbEndpoint(
     val serviceType: String,
@@ -23,6 +25,64 @@ class WirelessAdbDiscovery(
     private val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var multicastLock: WifiManager.MulticastLock? = null
     private val listeners = mutableListOf<NsdManager.DiscoveryListener>()
+    private val resolveQueue = ArrayDeque<Pair<String, NsdServiceInfo>>()
+    private var resolving = false
+    private var lastPairingKey: String? = null
+
+    private fun normalizeType(raw: String?): String =
+        raw.orEmpty().trim().trimEnd('.').lowercase(Locale.ROOT)
+
+    private fun enqueueResolve(serviceType: String, serviceInfo: NsdServiceInfo) {
+        mainHandler.post {
+            resolveQueue.addLast(serviceType to serviceInfo)
+            drainResolveQueue()
+        }
+    }
+
+    private fun drainResolveQueue() {
+        if (resolving || listeners.isEmpty()) return
+        val (type, serviceInfo) = resolveQueue.removeFirstOrNull() ?: return
+        resolving = true
+
+        @Suppress("DEPRECATION")
+        nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                mainHandler.post {
+                    AdbDiagLog.log("MDNS_ERR", "type=$type name=${info.serviceName} code=$errorCode")
+                    resolving = false
+                    drainResolveQueue()
+                }
+            }
+
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                @Suppress("DEPRECATION")
+                val addr = info.host?.takeIf { !it.isLoopbackAddress }?.hostAddress
+                val port = info.port
+                val resolvedType = normalizeType(info.serviceType).ifEmpty { normalizeType(type) }
+
+                mainHandler.post {
+                    if (addr != null && port in 1..65535) {
+                        val endpoint = DiscoveredAdbEndpoint(resolvedType, addr, port)
+                        AdbDiagLog.log("MDNS_OK", "type=$resolvedType name=${info.serviceName} host=$addr port=$port")
+                        if (resolvedType.contains("pairing")) {
+                            val key = "$addr:$port"
+                            if (key != lastPairingKey) {
+                                lastPairingKey = key
+                                WirelessAdbPairingNotifier.showPairingPrompt(
+                                    context = appContext,
+                                    host = addr,
+                                    port = port
+                                )
+                            }
+                        }
+                        onFound(endpoint)
+                    }
+                    resolving = false
+                    drainResolveQueue()
+                }
+            }
+        })
+    }
 
     fun start() {
         if (listeners.isNotEmpty()) return
@@ -39,26 +99,7 @@ class WirelessAdbDiscovery(
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    @Suppress("DEPRECATION")
-                    nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                        override fun onServiceResolved(info: NsdServiceInfo) {
-                            @Suppress("DEPRECATION")
-                            val host = info.host?.hostAddress ?: return
-                            if (info.port > 0) {
-                                if (type.contains("pairing")) {
-                                    WirelessAdbPairingNotifier.showPairingPrompt(
-                                        context = appContext,
-                                        host = host,
-                                        port = info.port
-                                    )
-                                }
-                                mainHandler.post {
-                                    onFound(DiscoveredAdbEndpoint(type, host, info.port))
-                                }
-                            }
-                        }
-                    })
+                    enqueueResolve(type, serviceInfo)
                 }
             }
             listeners += listener
@@ -67,6 +108,9 @@ class WirelessAdbDiscovery(
     }
 
     fun stop() {
+        resolveQueue.clear()
+        resolving = false
+        lastPairingKey = null
         listeners.forEach { runCatching { nsd.stopServiceDiscovery(it) } }
         listeners.clear()
         multicastLock?.let { runCatching { if (it.isHeld) it.release() } }

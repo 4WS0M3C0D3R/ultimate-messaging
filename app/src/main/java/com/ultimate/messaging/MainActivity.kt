@@ -74,6 +74,7 @@ import com.ultimate.messaging.pdu.DeliveryLabPersistence
 import com.ultimate.messaging.pdu.ThemePalette
 import com.ultimate.messaging.pdu.FeatureStealthPrefs
 import com.ultimate.messaging.pdu.StealthTarget
+import com.ultimate.messaging.privileged.AdbDiagLog
 import com.ultimate.messaging.privileged.PrivilegedModuleScreen
 import com.ultimate.messaging.security.DialogSecureEffect
 import com.ultimate.messaging.security.LockMode
@@ -109,6 +110,7 @@ class MainActivity : AppCompatActivity() {
 
         DeliveryLabPersistence.init(applicationContext)
         FeatureStealthPrefs.init(applicationContext)
+        AdbDiagLog.init(applicationContext)
         BroadcastController.syncRuntimeReceivers(applicationContext)
         UpdateNotifier.ensureChannel(applicationContext)
         UpdateNotifier.syncPendingFromPrefs(applicationContext)
