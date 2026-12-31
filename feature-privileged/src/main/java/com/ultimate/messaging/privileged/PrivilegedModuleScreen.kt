@@ -352,6 +352,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     AdbDiagLog.clear()
                 }
             ) { Text("Clear") }
+        }
 
         if (combinedConsole.isNotBlank()) {
             Card(
