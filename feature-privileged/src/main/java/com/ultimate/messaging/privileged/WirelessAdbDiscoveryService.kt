@@ -36,7 +36,9 @@ class WirelessAdbDiscoveryService : Service() {
             } else {
                 startForeground(FOREGROUND_ID, notif)
             }
-            discovery = WirelessAdbDiscovery(applicationContext) { }.also { it.start() }
+            discovery = WirelessAdbDiscovery(applicationContext) { endpoint ->
+                WirelessAdbBus.emitEndpoint(endpoint)
+            }.also { it.start() }
         }
         return START_STICKY
     }

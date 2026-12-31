@@ -51,7 +51,6 @@ object WirelessAdbPairingNotifier {
         val currentTag = pairTag(port)
         val requestCode = NOTIFICATION_ID xor port
 
-        // Force full shade teardown on port rotation so old RemoteInput extras never linger
         if (previousPort != null && previousPort != port) {
             previousTag?.let { nm.cancel(it, NOTIFICATION_ID) }
             nm.cancel(NOTIFICATION_ID)
@@ -110,7 +109,7 @@ object WirelessAdbPairingNotifier {
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setOngoing(true)
-            .setOnlyAlertOnce(false)
+            .setOnlyAlertOnce(previousPort == port)
             .addAction(replyAction)
             .build()
 
@@ -152,7 +151,11 @@ object WirelessAdbPairingNotifier {
 
     fun showError(context: Context, host: String, port: Int, message: String) {
         if (!canPostNotifications(context)) return
-        if (port > 0) {
+        ensureChannel(context)
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val activePort = prefs.getInt(KEY_ACTIVE_PAIR_PORT, -1)
+        if (port > 0 && activePort != port) {
             showPairingPrompt(context, host, port)
         }
 

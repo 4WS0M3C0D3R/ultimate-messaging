@@ -9,6 +9,8 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -53,25 +55,42 @@ object WirelessAdbClient {
     private const val CMD_WRTE = 0x45545257
     private const val CMD_OKAY = 0x59414b4f
     private const val CMD_CLSE = 0x45534c43
+    private const val CMD_STLS = 0x534c5453
+
+    private val configLock = Any()
 
     fun loadConfig(context: Context): WirelessAdbConfig {
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return WirelessAdbConfig(
+        val cfg = WirelessAdbConfig(
             host = p.getString(KEY_HOST, "127.0.0.1") ?: "127.0.0.1",
             connectPort = p.getInt(KEY_CONNECT_PORT, 5555),
             pairingPort = p.getInt(KEY_PAIRING_PORT, 37099),
             paired = p.getBoolean(KEY_PAIRED, false)
         )
+        WirelessAdbBus.publishConfig(cfg)
+        return cfg
     }
 
     fun saveConfig(context: Context, config: WirelessAdbConfig) {
+        val sanitized = config.copy(host = config.host.trim().ifBlank { "127.0.0.1" })
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_HOST, config.host.trim().ifBlank { "127.0.0.1" })
-            .putInt(KEY_CONNECT_PORT, config.connectPort)
-            .putInt(KEY_PAIRING_PORT, config.pairingPort)
-            .putBoolean(KEY_PAIRED, config.paired)
+            .putString(KEY_HOST, sanitized.host)
+            .putInt(KEY_CONNECT_PORT, sanitized.connectPort)
+            .putInt(KEY_PAIRING_PORT, sanitized.pairingPort)
+            .putBoolean(KEY_PAIRED, sanitized.paired)
             .apply()
+        WirelessAdbBus.publishConfig(sanitized)
+    }
+
+    fun updateConfig(
+        context: Context,
+        transform: (WirelessAdbConfig) -> WirelessAdbConfig
+    ): WirelessAdbConfig = synchronized(configLock) {
+        val current = loadConfig(context)
+        val next = transform(current)
+        saveConfig(context, next)
+        next
     }
 
     suspend fun isReachable(config: WirelessAdbConfig, timeoutMs: Int = 900): Boolean =
@@ -114,7 +133,7 @@ object WirelessAdbClient {
         val bitLength = modulus.bitLength()
         require(bitLength == 2048) { "Expected 2048-bit RSA key for ADB pubkey, got $bitLength" }
 
-        val words = 64 // 2048 / 32
+        val words = 64
         val mask = BigInteger.ONE.shiftLeft(32).subtract(BigInteger.ONE)
         val r32 = BigInteger.ONE.shiftLeft(32)
         val n0inv = modulus.mod(r32).modInverse(r32).negate().mod(r32)
@@ -170,9 +189,15 @@ object WirelessAdbClient {
             require(pairingPort in 1..65535) { "Invalid pairing port: $pairingPort" }
             require(connectPort in 1..65535) { "Invalid connect port: $connectPort" }
 
-            AdbDiagLog.log("PAIR_START", "host=$cleanHost pairPort=$pairingPort connectPort=$connectPort pinLen=${code.length}")
+            AdbDiagLog.log(
+                "PAIR_START",
+                "host=$cleanHost pairPort=$pairingPort connectPort=$connectPort pinLen=${code.length}"
+            )
             val (_, cert) = getOrCreateKeyEntry().also {
-                AdbDiagLog.log("KEYSTORE", "alias=$KEYSTORE_ALIAS certSubject=${it.second.subjectX500Principal.name}")
+                AdbDiagLog.log(
+                    "KEYSTORE",
+                    "alias=$KEYSTORE_ALIAS certSubject=${it.second.subjectX500Principal.name}"
+                )
             }
             val adbPubKey = encodeAdbPublicKey(cert, "ultimate@device")
             AdbDiagLog.log("NATIVE_PAIR", "host=$cleanHost pairPort=$pairingPort")
@@ -187,13 +212,14 @@ object WirelessAdbClient {
                 error("Native SPAKE2 pairing failed (code=$rc)")
             }
 
-            val updated = WirelessAdbConfig(
-                host = cleanHost,
-                connectPort = connectPort,
-                pairingPort = pairingPort,
-                paired = true
-            )
-            saveConfig(context, updated)
+            updateConfig(context) { current ->
+                current.copy(
+                    host = cleanHost,
+                    connectPort = connectPort,
+                    pairingPort = pairingPort,
+                    paired = true
+                )
+            }
             "Paired with $cleanHost:$pairingPort (key saved; connect port $connectPort)"
         }.onFailure { err ->
             AdbDiagLog.log("PAIR_ERR", "host=$host pairPort=$pairingPort connectPort=$connectPort", err)
@@ -229,6 +255,25 @@ object WirelessAdbClient {
         return AdbMessage(cmd, arg0, arg1, payload)
     }
 
+    private fun upgradeToWirelessTls(
+        rawSocket: Socket,
+        host: String,
+        port: Int,
+        sslContext: SSLContext
+    ): Pair<InputStream, OutputStream> {
+        val sslSocket = (sslContext.socketFactory.createSocket(
+            rawSocket,
+            host,
+            port,
+            true
+        ) as SSLSocket).apply {
+            useClientMode = true
+            startHandshake()
+        }
+        AdbDiagLog.log("EXEC_TLS_OK", "$host:$port proto=${sslSocket.session.protocol}")
+        return sslSocket.inputStream to sslSocket.outputStream
+    }
+
     suspend fun execShell(context: Context, command: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -239,51 +284,42 @@ object WirelessAdbClient {
                 val (privateKey, cert) = getOrCreateKeyEntry()
                 val sslContext = buildTrustAllSslContext()
 
-                val tlsSocket = runCatching {
-                    val rawTls = Socket().apply {
-                        connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
-                        soTimeout = 10_000
-                    }
-                    (sslContext.socketFactory.createSocket(
-                        rawTls,
-                        cfg.host,
-                        cfg.connectPort,
-                        true
-                    ) as SSLSocket).apply {
-                        useClientMode = true
-                        startHandshake()
-                    }.also {
-                        AdbDiagLog.log("EXEC_TLS_OK", "${cfg.host}:${cfg.connectPort} proto=${it.session.protocol}")
-                    }
-                }.getOrElse { err ->
-                    AdbDiagLog.log("EXEC_TLS_FAIL", "${cfg.host}:${cfg.connectPort}", err)
-                    null
-                }
+                Socket().use { rawSocket ->
+                    rawSocket.connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
+                    rawSocket.soTimeout = 10_000
 
-                val socket: Socket = tlsSocket ?: run {
-                    if (cfg.paired) {
-                        error("Wireless ADB TLS handshake failed on ${cfg.host}:${cfg.connectPort}; re-pair or verify authorized key.")
-                    }
-                    AdbDiagLog.log("EXEC_PLAIN_FALLBACK", "${cfg.host}:${cfg.connectPort}")
-                    Socket().apply {
-                        connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
-                        soTimeout = 10_000
-                    }
-                }
-
-                socket.use { sock ->
-                    val din = DataInputStream(sock.inputStream)
-                    val dout = DataOutputStream(sock.outputStream)
+                    var inputStream: InputStream = rawSocket.inputStream
+                    var outputStream: OutputStream = rawSocket.outputStream
+                    var din = DataInputStream(inputStream)
+                    var dout = DataOutputStream(outputStream)
 
                     val banner = "host::features=shell_v2,cmd\u0000".toByteArray(Charsets.UTF_8)
                     writeAdbMessage(dout, CMD_CNXN, ADB_VERSION, MAX_PAYLOAD, banner)
 
                     var connected = false
                     var authAttempts = 0
+                    var stlsAttempted = false
+
                     while (!connected) {
                         val msg = readAdbMessage(din)
                         when (msg.cmd) {
                             CMD_CNXN -> connected = true
+                            CMD_STLS -> {
+                                if (stlsAttempted) error("Duplicate STLS negotiation")
+                                stlsAttempted = true
+                                writeAdbMessage(dout, CMD_STLS, 0, 0, ByteArray(0))
+                                val (tlsIn, tlsOut) = upgradeToWirelessTls(
+                                    rawSocket = rawSocket,
+                                    host = cfg.host,
+                                    port = cfg.connectPort,
+                                    sslContext = sslContext
+                                )
+                                inputStream = tlsIn
+                                outputStream = tlsOut
+                                din = DataInputStream(inputStream)
+                                dout = DataOutputStream(outputStream)
+                                writeAdbMessage(dout, CMD_CNXN, ADB_VERSION, MAX_PAYLOAD, banner)
+                            }
                             CMD_AUTH -> {
                                 authAttempts++
                                 if (authAttempts > 3) error("ADB authentication rejected")
@@ -298,7 +334,14 @@ object WirelessAdbClient {
                                     writeAdbMessage(dout, CMD_AUTH, 3, 0, pubKey)
                                 }
                             }
-                            else -> error("Unexpected ADB handshake cmd: 0x${msg.cmd.toString(16)}")
+                            else -> {
+                                if (cfg.paired && !stlsAttempted) {
+                                    error(
+                                        "Expected STLS for paired wireless ADB on ${cfg.host}:${cfg.connectPort}, got 0x${msg.cmd.toString(16)}"
+                                    )
+                                }
+                                error("Unexpected ADB handshake cmd: 0x${msg.cmd.toString(16)}")
+                            }
                         }
                     }
 

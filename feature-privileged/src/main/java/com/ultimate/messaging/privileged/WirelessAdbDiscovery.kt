@@ -71,31 +71,33 @@ class WirelessAdbDiscovery(
                 mainHandler.post {
                     if (addr != null && port in 1..65535) {
                         val endpoint = DiscoveredAdbEndpoint(resolvedType, addr, port)
-                        AdbDiagLog.log("MDNS_OK", "type=$resolvedType name=${info.serviceName} host=$addr port=$port")
+                        AdbDiagLog.log(
+                            "MDNS_OK",
+                            "type=$resolvedType name=${info.serviceName} host=$addr port=$port"
+                        )
 
-                        val currentCfg = WirelessAdbClient.loadConfig(appContext)
                         if (resolvedType.contains("pairing")) {
-                            WirelessAdbClient.saveConfig(
-                                appContext,
-                                currentCfg.copy(host = addr, pairingPort = port)
-                            )
                             val portChanged = lastPairingPort != port
                             lastPairingPort = port
+                            WirelessAdbClient.updateConfig(appContext) { current ->
+                                current.copy(host = addr, pairingPort = port)
+                            }
                             if (portChanged) {
                                 WirelessAdbPairingNotifier.dismiss(appContext)
+                                AdbDiagLog.log("NOTIFY_PAIR", "host=$addr port=$port changed=true")
+                                WirelessAdbPairingNotifier.showPairingPrompt(
+                                    context = appContext,
+                                    host = addr,
+                                    port = port
+                                )
                             }
-                            AdbDiagLog.log("NOTIFY_PAIR", "host=$addr port=$port changed=$portChanged")
-                            WirelessAdbPairingNotifier.showPairingPrompt(
-                                context = appContext,
-                                host = addr,
-                                port = port
-                            )
                         } else if (resolvedType.contains("connect")) {
-                            WirelessAdbClient.saveConfig(
-                                appContext,
-                                currentCfg.copy(host = addr, connectPort = port)
-                            )
+                            WirelessAdbClient.updateConfig(appContext) { current ->
+                                current.copy(host = addr, connectPort = port)
+                            }
                         }
+
+                        WirelessAdbBus.emitEndpoint(endpoint)
                         onFound(endpoint)
                     }
                     resolving = false

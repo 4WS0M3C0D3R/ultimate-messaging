@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.Collections
 
 class WirelessAdbPairingReceiver : BroadcastReceiver() {
 
@@ -30,7 +31,10 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         )
 
         if (savedConfig.pairingPort > 0 && port > 0 && port != savedConfig.pairingPort) {
-            AdbDiagLog.log("PAIR_STALE_PORT", "intentPort=$port savedPort=${savedConfig.pairingPort} host=$host")
+            AdbDiagLog.log(
+                "PAIR_STALE_PORT",
+                "intentPort=$port savedPort=${savedConfig.pairingPort} host=$host"
+            )
             WirelessAdbPairingNotifier.showError(
                 context = context,
                 host = host,
@@ -41,13 +45,22 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         }
 
         if (pin.length != 6 || host.isBlank() || port <= 0) {
-            AdbDiagLog.log("PAIR_INPUT_ERR", "host='$host' port=$port connectPort=$connectPort pinDigits=${pin.length}")
+            AdbDiagLog.log(
+                "PAIR_INPUT_ERR",
+                "host='$host' port=$port connectPort=$connectPort pinDigits=${pin.length}"
+            )
             WirelessAdbPairingNotifier.showError(
                 context = context,
                 host = host,
                 port = port,
                 message = "Enter a valid 6-digit pairing PIN"
             )
+            return
+        }
+
+        val flightKey = "$host:$port:$pin"
+        if (!inFlightPairings.add(flightKey)) {
+            AdbDiagLog.log("PAIR_DUP_SKIP", flightKey)
             return
         }
 
@@ -73,7 +86,11 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
                         } else {
                             WirelessAdbPairingNotifier.dismiss(appContext)
                         }
-                        Toast.makeText(appContext, "Wireless ADB paired ($host:$port)", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            appContext,
+                            "Wireless ADB paired ($host:$port)",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }.onFailure { err ->
                         AdbDiagLog.log("PAIR_FAIL", "host=$host pairPort=$port", err)
                         WirelessAdbPairingNotifier.showError(
@@ -85,6 +102,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
                     }
                 }
             } finally {
+                inFlightPairings.remove(flightKey)
                 pendingResult.finish()
             }
         }
@@ -96,5 +114,7 @@ class WirelessAdbPairingReceiver : BroadcastReceiver() {
         const val EXTRA_HOST = "extra_host"
         const val EXTRA_PORT = "extra_port"
         const val EXTRA_CONNECT_PORT = "extra_connect_port"
+
+        private val inFlightPairings = Collections.synchronizedSet(mutableSetOf<String>())
     }
 }
