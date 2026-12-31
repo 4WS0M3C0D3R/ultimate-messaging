@@ -13,16 +13,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,9 +36,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -105,12 +106,26 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(Unit) {
+        AdbDiagLog.init(context)
         refreshProbe(checkRoot = false)
     }
 
-    LaunchedEffect(Unit) {
-        AdbDiagLog.init(context)
-        refreshProbe(checkRoot = false)
+    LaunchedEffect(context) {
+        var lastCfg = WirelessAdbClient.loadConfig(context)
+        while (true) {
+            val cfg = WirelessAdbClient.loadConfig(context)
+            if (cfg != lastCfg) {
+                if (cfg.host.isNotBlank()) host = cfg.host
+                if (cfg.pairingPort in 1..65535 && !pairingPortLockedByUser) {
+                    pairingPortText = cfg.pairingPort.toString()
+                }
+                if (cfg.connectPort in 1..65535) {
+                    connectPortText = cfg.connectPort.toString()
+                }
+                lastCfg = cfg
+            }
+            delay(1_000L)
+        }
     }
 
     DisposableEffect(context) {
@@ -119,9 +134,10 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             val type = endpoint.serviceType.trim().trim('.').lowercase()
             when {
                 (type.contains("_adb-tls-pairing._tcp") || type.contains("pairing")) &&
-                    !pairingPortLockedByUser &&
                     endpoint.port in 1..65535 -> {
-                    pairingPortText = endpoint.port.toString()
+                    if (!pairingPortLockedByUser) {
+                        pairingPortText = endpoint.port.toString()
+                    }
                     AdbDiagLog.log("MDNS_PAIR", "${endpoint.host}:${endpoint.port} type=${endpoint.serviceType}")
                 }
                 (type.contains("_adb-tls-connect._tcp") || type.contains("connect")) &&
@@ -275,8 +291,46 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             ) { Text("Pair ADB") }
 
             OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        val cPort = connectPortText.toIntOrNull() ?: 5555
+                        val pPort = pairingPortText.toIntOrNull() ?: 37099
+                        val currentCfg = WirelessAdbClient.loadConfig(context)
+                        WirelessAdbClient.saveConfig(
+                            context,
+                            WirelessAdbConfig(
+                                host = host,
+                                connectPort = cPort,
+                                pairingPort = pPort,
+                                paired = currentCfg.paired || snapshot?.wirelessAdbPaired == true
+                            )
+                        )
+                        AdbDiagLog.log("CONN_TRY", "host=$host connPort=$cPort")
+                        val res = WirelessAdbClient.execShell(context, "id")
+                        val msg = res.fold(
+                            onSuccess = { out ->
+                                AdbDiagLog.log("CONN_OK", "host=$host connPort=$cPort out=${out.take(80)}")
+                                "Connected ($host:$cPort): $out"
+                            },
+                            onFailure = { err ->
+                                AdbDiagLog.log("CONN_ERR", "host=$host connPort=$cPort", err)
+                                "Connect failed: ${err.message}"
+                            }
+                        )
+                        statusText = msg
+                        appendTerminal("[CONN] $msg")
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        busy = false
+                    }
+                }
+            ) { Text("Connect ADB") }
+
+            OutlinedButton(
                 enabled = !busy && host.isNotBlank() && (pairingPortText.toIntOrNull() ?: -1) > 0,
                 onClick = {
+                    pairingPortLockedByUser = false
                     WirelessAdbPairingNotifier.showPairingPrompt(
                         context = context,
                         host = host,
@@ -288,13 +342,14 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             OutlinedButton(
                 enabled = !busy,
                 onClick = {
+                    val currentCfg = WirelessAdbClient.loadConfig(context)
                     WirelessAdbClient.saveConfig(
                         context,
                         WirelessAdbConfig(
                             host = host,
                             connectPort = connectPortText.toIntOrNull() ?: 5555,
                             pairingPort = pairingPortText.toIntOrNull() ?: 37099,
-                            paired = snapshot?.wirelessAdbPaired == true
+                            paired = currentCfg.paired || snapshot?.wirelessAdbPaired == true
                         )
                     )
                     refreshProbe(checkRoot = true)

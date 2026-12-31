@@ -21,7 +21,6 @@ import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.X509Certificate
-import java.security.spec.RSAKeyGenParameterSpec
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.KeyManagerFactory
@@ -129,7 +128,7 @@ object WirelessAdbClient {
         }
     }
 
-        private fun buildPairingSslContext(): SSLContext {
+    private fun buildPairingSslContext(): SSLContext {
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
@@ -187,7 +186,7 @@ object WirelessAdbClient {
             require(connectPort in 1..65535) { "Invalid connect port: $connectPort" }
 
             AdbDiagLog.log("PAIR_START", "host=$cleanHost pairPort=$pairingPort connectPort=$connectPort pinLen=${code.length}")
-            val (privateKey, cert) = getOrCreateKeyEntry().also {
+            val (_, cert) = getOrCreateKeyEntry().also {
                 AdbDiagLog.log("KEYSTORE", "alias=$KEYSTORE_ALIAS certSubject=${it.second.subjectX500Principal.name}")
             }
             val sslContext = buildPairingSslContext()
@@ -299,8 +298,13 @@ object WirelessAdbClient {
                     ) as SSLSocket).apply {
                         useClientMode = true
                         startHandshake()
+                    }.also {
+                        AdbDiagLog.log("EXEC_TLS_OK", "${cfg.host}:${cfg.connectPort} proto=${it.session.protocol}")
                     }
-                }.getOrElse { rawSocket }
+                }.getOrElse { err ->
+                    AdbDiagLog.log("EXEC_TLS_FALLBACK", "${cfg.host}:${cfg.connectPort}", err)
+                    rawSocket
+                }
 
                 socket.use { sock ->
                     val din = DataInputStream(sock.inputStream)

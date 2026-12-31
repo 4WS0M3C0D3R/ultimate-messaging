@@ -38,7 +38,7 @@ object InAppUpdateInstaller {
         launchInstaller: Boolean = true,
         respectPolicy: Boolean = false,
         onStatusMessage: (message: String) -> Unit = {},
-        onProgress: (percent: Int, speedBytesPerSec: Long) -> Unit
+        onProgress: (percent: Double, speedBytesPerSec: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val apkFile = cacheFileForRelease(context, releaseTag, assetName)
@@ -118,9 +118,9 @@ object InAppUpdateInstaller {
                                     windowBytes = 0L
                                     windowStartNs = nowNs
                                     val pct = if (totalExpected > 0L) {
-                                        ((readSoFar * 100L) / totalExpected).toInt().coerceIn(0, 99)
+                                        ((readSoFar * 100.0) / totalExpected).coerceIn(0.0, 99.99)
                                     } else {
-                                        0
+                                        0.0
                                     }
                                     withContext(Dispatchers.Main) { onProgress(pct, lastSpeedBps) }
                                 }
@@ -139,13 +139,13 @@ object InAppUpdateInstaller {
                         partFile.delete()
                     }
                     completed = true
-                    withContext(Dispatchers.Main) { onProgress(100, lastSpeedBps) }
+                    withContext(Dispatchers.Main) { onProgress(100.0, lastSpeedBps) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IOException) {
                     if (attempt >= maxAttempts) throw e
                     val backoffMs = 1_000L * (1 shl (attempt - 1).coerceAtMost(4))
-                    val pct = if (totalExpectedKnownOrFallback(partFile)) 1 else 0
+                    val pct = if (totalExpectedKnownOrFallback(partFile)) 1.0 else 0.0
                     withContext(Dispatchers.Main) {
                         onStatusMessage("Network changed — resuming (${e.message ?: "retrying"})...")
                         onProgress(pct, 0L)

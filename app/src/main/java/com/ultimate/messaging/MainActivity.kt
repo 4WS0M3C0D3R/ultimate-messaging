@@ -695,13 +695,20 @@ private fun UltimateMessagingShell(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val pctText = String.format(
+                                java.util.Locale.US,
+                                "%.2f",
+                                downloadStatus.progressPercent.coerceIn(0.0, 100.0)
+                            )
                             val speedPart = downloadStatus.speedText
                                 .takeIf { it.isNotBlank() }
                                 ?.let { " • $it" }
                                 .orEmpty()
                             Text(
                                 text = if (downloadStatus.phase == DownloadPhase.DOWNLOADING) {
-                                    "Downloading ${downloadStatus.tag}: ${downloadStatus.progress}%$speedPart"
+                                    downloadStatus.message.ifBlank {
+                                        "Downloading ${downloadStatus.tag}: $pctText%$speedPart"
+                                    }
                                 } else {
                                     downloadStatus.message.ifBlank { "Installing ${downloadStatus.tag}..." }
                                 },
@@ -715,7 +722,7 @@ private fun UltimateMessagingShell(
                             }
                         }
                         LinearProgressIndicator(
-                            progress = { downloadStatus.progress / 100f },
+                            progress = { (downloadStatus.progressPercent / 100.0).toFloat().coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

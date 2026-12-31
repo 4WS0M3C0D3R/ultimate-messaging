@@ -84,6 +84,7 @@ class WirelessAdbDiscovery(
                             if (portChanged) {
                                 WirelessAdbPairingNotifier.dismiss(appContext)
                             }
+                            AdbDiagLog.log("NOTIFY_PAIR", "host=$addr port=$port changed=$portChanged")
                             WirelessAdbPairingNotifier.showPairingPrompt(
                                 context = appContext,
                                 host = addr,

@@ -36,6 +36,7 @@ enum class DownloadPhase {
 data class DownloadStatus(
     val phase: DownloadPhase = DownloadPhase.IDLE,
     val progress: Int = 0,
+    val progressPercent: Double = 0.0,
     val speedText: String = "",
     val tag: String = "",
     val filePath: String? = null,
@@ -108,8 +109,9 @@ class ApkDownloadService : Service() {
                 _status.value = DownloadStatus(
                     phase = DownloadPhase.DOWNLOADING,
                     progress = 0,
+                    progressPercent = 0.0,
                     tag = tag,
-                    message = "Downloading $tag: 0%",
+                    message = "Downloading $tag: 0.00%",
                     forDowngrade = forDowngrade
                 )
 
@@ -137,18 +139,22 @@ class ApkDownloadService : Service() {
                         },
                         onProgress = { pct, bps ->
                             val speed = formatSpeed(bps)
+                            val clamped = pct.coerceIn(0.0, 100.0)
+                            val pctText = String.format(java.util.Locale.US, "%.2f", clamped)
+                            val barProgress = clamped.toInt().coerceIn(0, 100)
                             _status.value = DownloadStatus(
                                 phase = DownloadPhase.DOWNLOADING,
-                                progress = pct,
+                                progress = barProgress,
+                                progressPercent = clamped,
                                 speedText = speed,
                                 tag = tag,
-                                message = "Downloading $tag: $pct% ($speed)",
+                                message = "Downloading $tag: $pctText% ($speed)",
                                 forDowngrade = forDowngrade
                             )
                             updateNotification(
                                 title = "Downloading $tag",
-                                text = "Downloading APK: $pct% • $speed",
-                                progress = pct,
+                                text = "Downloading APK: $pctText% • $speed",
+                                progress = barProgress,
                                 indeterminate = false
                             )
                         }
