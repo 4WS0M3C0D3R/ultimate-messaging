@@ -76,7 +76,7 @@
             </intent-filter>
         </receiver>
 
-        receiver
+        <receiver
             android:name="com.ultimate.messaging.privileged.WirelessAdbPairingReceiver"
             android:exported="false">
             <intent-filter>
