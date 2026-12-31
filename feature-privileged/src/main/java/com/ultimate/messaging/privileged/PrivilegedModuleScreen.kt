@@ -349,7 +349,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 enabled = combinedConsole.isNotBlank(),
                 onClick = {
                     terminalOutput = ""
-                    runCatching { AdbDiagLog.clear() }
+                    AdbDiagLog.clear()
                 }
             ) { Text("Clear") }
 

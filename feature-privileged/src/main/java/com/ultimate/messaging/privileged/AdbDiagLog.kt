@@ -23,6 +23,10 @@ object AdbDiagLog {
         _enabled.value = value
     }
 
+    fun clear() {
+        _lines.value = emptyList()
+    }
+
     @Synchronized
     fun log(stage: String, message: String, throwable: Throwable? = null) {
         val ts = formatter.format(Date())
