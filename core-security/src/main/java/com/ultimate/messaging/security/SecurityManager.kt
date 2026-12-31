@@ -120,7 +120,7 @@ object SecurityManager {
         val editor = p.edit().putInt(KEY_FAILED_ATTEMPTS, fails)
         if (fails >= MAX_ATTEMPTS) {
             editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, SystemClock.elapsedRealtime() + LOCKOUT_MS)
-            editor.putLong(KEY_LOCKOUT_UNTIL_RTC, SystemClock.currentTimeMillis() + LOCKOUT_MS)
+            editor.putLong(KEY_LOCKOUT_UNTIL_RTC, System.currentTimeMillis() + LOCKOUT_MS)
             editor.putInt(KEY_FAILED_ATTEMPTS, 0)
         }
         editor.commit()
