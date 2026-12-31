@@ -55,9 +55,10 @@ object WirelessAdbPairingNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
 
+        val requestCode = NOTIFICATION_ID xor port
         val replyPendingIntent = PendingIntent.getBroadcast(
             context,
-            NOTIFICATION_ID,
+            requestCode,
             replyIntent,
             flags
         )
@@ -78,7 +79,7 @@ object WirelessAdbPairingNotifier {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(false)
             .addAction(replyAction)
             .build()
 

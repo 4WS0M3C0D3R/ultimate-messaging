@@ -73,14 +73,12 @@ class WirelessAdbDiscovery(
                         AdbDiagLog.log("MDNS_OK", "type=$resolvedType name=${info.serviceName} host=$addr port=$port")
                         if (resolvedType.contains("pairing")) {
                             val key = "$addr:$port"
-                            if (key != lastPairingKey) {
-                                lastPairingKey = key
-                                WirelessAdbPairingNotifier.showPairingPrompt(
-                                    context = appContext,
-                                    host = addr,
-                                    port = port
-                                )
-                            }
+                            lastPairingKey = key
+                            WirelessAdbPairingNotifier.showPairingPrompt(
+                                context = appContext,
+                                host = addr,
+                                port = port
+                            )
                         }
                         onFound(endpoint)
                     }
