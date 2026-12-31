@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -43,7 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
@@ -75,13 +79,21 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     var transport by remember { mutableStateOf(ShellTransport.AUTO) }
     var commandInput by remember { mutableStateOf("id") }
     var terminalOutput by remember { mutableStateOf("") }
+    var commandHistory by remember { mutableStateOf(listOf<String>()) }
+    var historyIndex by remember { mutableStateOf(-1) }
     val diagEnabled by AdbDiagLog.enabled.collectAsState()
     val diagLines by AdbDiagLog.lines.collectAsState()
-    val combinedConsole = remember(diagLines, terminalOutput) {
+    val consoleScrollState = rememberScrollState()
+    val combinedConsole = remember(diagEnabled, diagLines, terminalOutput) {
         buildList {
-            if (diagLines.isNotEmpty()) add(diagLines.joinToString("\n"))
+            if (diagEnabled && diagLines.isNotEmpty()) add(diagLines.joinToString("\n"))
             if (terminalOutput.isNotBlank()) add(terminalOutput)
         }.joinToString("\n\n---\n\n")
+    }
+    LaunchedEffect(combinedConsole) {
+        if (combinedConsole.isNotBlank()) {
+            consoleScrollState.animateScrollTo(consoleScrollState.maxValue)
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -108,6 +120,21 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     fun appendTerminal(line: String) {
         terminalOutput = if (terminalOutput.isBlank()) line else "$terminalOutput\n\n$line"
     }
+  
+    suspend fun autoGrantDiagnosticsPermissions() {
+        val pkg = context.packageName
+        val grantCmd = "pm grant $pkg android.permission.READ_LOGS && pm grant $pkg android.permission.DUMP"
+        val res = WirelessAdbClient.execShell(context, grantCmd)
+        res.fold(
+            onSuccess = {
+                AdbDiagLog.log("PERM_GRANT_OK", "Granted READ_LOGS & DUMP to $pkg")
+                appendTerminal("[PERM] Granted READ_LOGS & DUMP to $pkg")
+            },
+            onFailure = { err ->
+                AdbDiagLog.log("PERM_GRANT_ERR", "Failed to grant READ_LOGS/DUMP", err)
+            }
+        )
+    }
 
     fun refreshProbe(checkRoot: Boolean) {
         scope.launch {
@@ -121,10 +148,27 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
 
     fun executeCommand(cmd: String) {
         val trimmed = cmd.trim()
-        if (trimmed.isBlank()) return
+        if (busy || trimmed.isBlank()) return
+        commandHistory = (commandHistory.filterNot { it == trimmed } + trimmed).takeLast(50)
+        historyIndex = -1
+        commandInput = ""
+  
         scope.launch {
             busy = true
-            val res = PrivilegedBridge.runShell(context, trimmed, transport = transport)
+            val res = when (transport) {
+                ShellTransport.LOCAL -> AdbDiagLog.execLocalShell(trimmed, context.filesDir)
+                ShellTransport.AUTO -> {
+                    val primary = PrivilegedBridge.runShell(context, trimmed, transport = transport)
+                    if (primary.isSuccess) {
+                        primary
+                    } else {
+                        val errMsg = primary.exceptionOrNull()?.message ?: "privileged shell failed"
+                        AdbDiagLog.log("SHELL_FALLBACK", "AUTO -> /system/bin/sh ($errMsg)")
+                        AdbDiagLog.execLocalShell(trimmed, context.filesDir)
+                    }
+                }
+                else -> PrivilegedBridge.runShell(context, trimmed, transport = transport)
+            }
             val block = res.fold(
                 onSuccess = { out -> "[${transport.name}] $ $trimmed\n${out.ifBlank { "(empty output)" }}" },
                 onFailure = { err -> "[${transport.name}] $ $trimmed\n[ERROR] ${err.message}" }
@@ -310,8 +354,9 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                             pairingCode = pairingCode
                         )
                         val msg = res.fold(
-                            onSuccess = {
+                               onSuccess = {
                                 AdbDiagLog.log("UI_PAIR_OK", it)
+                                autoGrantDiagnosticsPermissions()
                                 it
                             },
                             onFailure = {
@@ -339,6 +384,9 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                         }
                         AdbDiagLog.log("CONN_TRY", "host=$host connPort=$cPort")
                         val res = WirelessAdbClient.execShell(context, "id")
+                        if (res.isSuccess) {
+                            autoGrantDiagnosticsPermissions()
+                        }
                         val msg = res.fold(
                             onSuccess = { out ->
                                 AdbDiagLog.log("CONN_OK", "host=$host connPort=$cPort out=${out.take(80)}")
@@ -426,6 +474,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
         ) {
             listOf(
                 "id",
+                "pwd && ls -la",
                 "logcat -b radio -d -t 40",
                 "dumpsys telephony.registry | head -n 40",
                 "dumpsys isms | head -n 40"
@@ -443,6 +492,8 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             onValueChange = { commandInput = it },
             label = { Text("Shell command") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { executeCommand(commandInput) }),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -454,7 +505,32 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                 enabled = !busy && commandInput.isNotBlank(),
                 onClick = { executeCommand(commandInput) }
             ) { Text("Run") }
-
+  
+            OutlinedButton(
+                enabled = commandHistory.isNotEmpty(),
+                onClick = {
+                    historyIndex = if (historyIndex == -1) {
+                        commandHistory.lastIndex
+                    } else {
+                        (historyIndex - 1).coerceAtLeast(0)
+                    }
+                    commandInput = commandHistory[historyIndex]
+                }
+            ) { Text("↑") }
+  
+            OutlinedButton(
+                enabled = historyIndex != -1,
+                onClick = {
+                    if (historyIndex < commandHistory.lastIndex) {
+                        historyIndex += 1
+                        commandInput = commandHistory[historyIndex]
+                    } else {
+                        historyIndex = -1
+                        commandInput = ""
+                    }
+                }
+            ) { Text("↓") }
+  
             OutlinedButton(
                 enabled = combinedConsole.isNotBlank(),
                 onClick = {
@@ -479,15 +555,23 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
 
         if (combinedConsole.isNotBlank()) {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 360.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
-                Text(
-                    text = combinedConsole,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(consoleScrollState)
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = combinedConsole,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
             }
         }
     }

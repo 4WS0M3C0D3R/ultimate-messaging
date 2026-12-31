@@ -5,8 +5,12 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,4 +89,64 @@ object AdbDiagLog {
             }
         }
     }
-}
+
+    private var persistentProcess: Process? = null
+    private var persistentWriter: BufferedWriter? = null
+    private var persistentReader: BufferedReader? = null
+  
+    @Synchronized
+    private fun ensurePersistentShell(workDir: File?) {
+        if (persistentProcess?.isAlive == true && persistentWriter != null && persistentReader != null) {
+            return
+        }
+        resetLocalShell()
+        val process = ProcessBuilder("/system/bin/sh")
+            .apply {
+                if (workDir != null && workDir.isDirectory) directory(workDir)
+                redirectErrorStream(true)
+            }
+            .start()
+        persistentProcess = process
+        persistentWriter = BufferedWriter(OutputStreamWriter(process.outputStream))
+        persistentReader = BufferedReader(InputStreamReader(process.inputStream))
+    }
+  
+    @Synchronized
+    fun resetLocalShell() {
+        runCatching { persistentWriter?.close() }
+        runCatching { persistentReader?.close() }
+        runCatching { persistentProcess?.destroyForcibly() }
+        persistentWriter = null
+        persistentReader = null
+        persistentProcess = null
+    }
+  
+    @Synchronized
+    fun execLocalShell(command: String, workDir: File? = null): Result<String> = runCatching {
+        if (command.trim() == "reset-shell") {
+            resetLocalShell()
+            return@runCatching "Local shell restarted."
+        }
+        ensurePersistentShell(workDir)
+        val writer = persistentWriter ?: error("shell stdin unavailable")
+        val reader = persistentReader ?: error("shell stdout unavailable")
+        val marker = "__UM_END_${System.nanoTime()}__"
+  
+        writer.write(command)
+        writer.newLine()
+        writer.write("echo $marker")
+        writer.newLine()
+        writer.flush()
+  
+        val sb = StringBuilder()
+        while (true) {
+            val line = reader.readLine() ?: break
+            if (line.trim() == marker) break
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(line)
+        }
+        sb.toString().trim()
+    }.onFailure {
+        resetLocalShell()
+    }
+  }
