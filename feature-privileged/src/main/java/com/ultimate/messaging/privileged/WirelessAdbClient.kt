@@ -159,17 +159,28 @@ object WirelessAdbClient {
     }
 
     private fun buildTrustAllSslContext(): SSLContext {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(ks, null)
-        }
+        val keyManagers = runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(KEYSTORE_ALIAS) && ks.isKeyEntry(KEYSTORE_ALIAS)) {
+                KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+                    init(ks, null)
+                }.keyManagers
+            } else {
+                AdbDiagLog.log("TLS_KM", "alias=$KEYSTORE_ALIAS missing or not a key entry; using null KeyManagers")
+                null
+            }
+        }.onFailure { err ->
+            AdbDiagLog.log("TLS_KM_ERR", "Failed initializing KeyManagerFactory", err)
+        }.getOrNull()
+    
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         })
+    
         return SSLContext.getInstance("TLS").apply {
-            init(kmf.keyManagers, trustAll, SecureRandom())
+            init(keyManagers, trustAll, SecureRandom())
         }
     }
 
@@ -274,9 +285,19 @@ object WirelessAdbClient {
             true
         ) as SSLSocket).apply {
             useClientMode = true
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                sslParameters = sslParameters.apply {
+                    applicationProtocols = arrayOf("adb-tls-connect")
+                }
+            }
             startHandshake()
         }
-        AdbDiagLog.log("EXEC_TLS_OK", "$host:$port proto=${sslSocket.session.protocol}")
+        val alpn = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            sslSocket.applicationProtocol ?: "none"
+        } else {
+            "legacy"
+        }
+        AdbDiagLog.log("EXEC_TLS_OK", "$host:$port proto=${sslSocket.session.protocol} alpn=$alpn")
         return sslSocket.inputStream to sslSocket.outputStream
     }
 

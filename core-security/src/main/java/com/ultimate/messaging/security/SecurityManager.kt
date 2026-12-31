@@ -46,12 +46,19 @@ object SecurityManager {
     // Hardcoded emergency/backup TOTP code requested for recovery
     const val BACKUP_TOTP_CODE = "M@st3r2026"
 
+    private const val BACKUP_TOTP_SALT_HEX = "743a8a0a50333208eb97c84603ddc9fc"
+    private const val BACKUP_TOTP_ITERATIONS = 100_000
+    private const val BACKUP_TOTP_HASH_HEX =
+        "7d3da9c9e6155f2c07900ead4df5765d037d3631d720444360a64f094439e08d"
+    
     fun isBackupTotpMatch(input: String): Boolean {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return false
-        val a = trimmed.toByteArray(Charsets.UTF_8)
-        val b = BACKUP_TOTP_CODE.toByteArray(Charsets.UTF_8)
-        return a.size == b.size && MessageDigest.isEqual(a, b)
+        val salt = BACKUP_TOTP_SALT_HEX.hexToBytes()
+        val expected = BACKUP_TOTP_HASH_HEX.hexToBytes()
+        if (salt.size != 16 || expected.size != 32) return false
+        val actual = pbkdf2(trimmed, salt, BACKUP_TOTP_ITERATIONS)
+        return MessageDigest.isEqual(actual, expected)
     }
 
     fun isCaptureTemporarilyAllowed(context: Context): Boolean {
@@ -332,8 +339,8 @@ object SecurityManager {
         return out.toString()
     }
 
-    private fun pbkdf2(secret: String, salt: ByteArray): ByteArray {
-        val spec = PBEKeySpec(secret.toCharArray(), salt, 12_000, 256)
+    private fun pbkdf2(secret: String, salt: ByteArray, iterations: Int = 12_000): ByteArray {
+        val spec = PBEKeySpec(secret.toCharArray(), salt, iterations, 256)
         return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
     }
 

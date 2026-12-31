@@ -14,6 +14,9 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <openssl/bn.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
 
 #if defined(__has_include)
 #  if __has_include(<openssl/curve25519.h>)
@@ -303,13 +306,19 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
 
     SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
-
-    // Wire-format ALPN list: 1-byte length (11) + "adb-pairing"
+    
+    if (!ConfigureEphemeralClientCert(ctx)) {
+        std::string err = LastSslError();
+        SSL_CTX_free(ctx);
+        return MakeResult(PairingErrorCode::kSslCtxFailed, "client_cert", err);
+    }
+    
+    // Wire-format ALPN list: 1-byte length (15) + "adb-tls-pairing"
     static const uint8_t kPairingAlpn[] = {
-        11, 'a', 'd', 'b', '-', 'p', 'a', 'i', 'r', 'i', 'n', 'g'
+        15, 'a', 'd', 'b', '-', 't', 'l', 's', '-', 'p', 'a', 'i', 'r', 'i', 'n', 'g'
     };
     if (SSL_CTX_set_alpn_protos(ctx, kPairingAlpn, sizeof(kPairingAlpn)) != 0) {
-        LOGE("SSL_CTX_set_alpn_protos failed for adb-pairing");
+        LOGE("SSL_CTX_set_alpn_protos failed for adb-tls-pairing");
     }
 
     SSL* ssl = SSL_new(ctx);
