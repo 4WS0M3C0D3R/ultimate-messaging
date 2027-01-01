@@ -245,7 +245,11 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     onFailure = { AdbDiagLog.appendCommand("auto[lsh]>", trimmed, "[ERROR] ${it.message}", isError = true) }
                 )
             } else {
-                val prompt = if (transport == ShellTransport.ROOT_SU) "root#" else "${transport.name.lowercase()}>"
+                val prompt = when (transport) {
+                    ShellTransport.ROOT_SU -> "root#"
+                    ShellTransport.WIRELESS_ADB -> "adb>"
+                    ShellTransport.AUTO -> "auto>"
+                }
                 val errMsg = sessionRes.exceptionOrNull()?.message ?: "shell failed"
                 AdbDiagLog.appendCommand(prompt, trimmed, "[ERROR] $errMsg", isError = true)
             }
