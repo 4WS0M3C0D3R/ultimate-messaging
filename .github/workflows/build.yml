@@ -51,7 +51,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: feature-privileged/src/main/cpp/third_party/boringssl
-          key: ${{ runner.os }}-bssl-spake2-v2-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
+          key: ${{ runner.os }}-bssl-spake2-v3-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
+
+      - name: Verify BoringSSL SPAKE2 headers and symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
+          test -f "$OUT_ROOT/include/openssl/spake2.h"
+          NM_BIN="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)"
+          for ABI in arm64-v8a armeabi-v7a; do
+            "$NM_BIN" -g --defined-only "$OUT_ROOT/$ABI/libcrypto.a" | grep -q "SPAKE2_CTX_new"
+          done
 
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
@@ -110,7 +121,7 @@ jobs:
       - name: Build Debug APK
         env:
           CI: "true"
-          KEYSTORE_PATH: /tmp/ci-release.jks
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}

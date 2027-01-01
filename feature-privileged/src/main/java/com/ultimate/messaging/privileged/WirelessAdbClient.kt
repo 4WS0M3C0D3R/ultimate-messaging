@@ -115,7 +115,8 @@ object WirelessAdbClient {
 
     private fun getOrCreateKeyEntry(): Pair<PrivateKey, X509Certificate> {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existingCert = ks.getCertificate(KEYSTORE_ALIAS) as? X509Certificate
+        val existingChain = ks.getCertificateChain(KEYSTORE_ALIAS)
+        val existingCert = existingChain?.firstOrNull() as? X509Certificate
         val existingKey = ks.getKey(KEYSTORE_ALIAS, null) as? PrivateKey
         if (existingCert != null && existingKey != null) {
             return existingKey to existingCert
@@ -175,10 +176,12 @@ object WirelessAdbClient {
         } else {
             runCatching {
                 val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-                if (ks.containsAlias(KEYSTORE_ALIAS) && ks.isKeyEntry(KEYSTORE_ALIAS)) {
+                val chain = ks.getCertificateChain(KEYSTORE_ALIAS)
+                if (ks.containsAlias(KEYSTORE_ALIAS) && ks.isKeyEntry(KEYSTORE_ALIAS) && !chain.isNullOrEmpty()) {
                     KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
                         init(ks, null)
                     }.keyManagers
+                }
                 } else {
                     AdbDiagLog.log("TLS_KM", "alias=$KEYSTORE_ALIAS missing or not a key entry; using null KeyManagers")
                     null
@@ -368,16 +371,16 @@ object WirelessAdbClient {
                                         )
                                         includeClientCert = false
                                         sslContext = buildTrustAllSslContext(includeClientCert = false)
-                                        // Re-open or retry handshake on a fresh socket if the server closed after abort
-                                        upgradeToWirelessTls(
-                                            rawSocket = Socket().apply {
-                                                connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
-                                                soTimeout = 10_000
-                                            },
-                                            host = cfg.host,
-                                            port = cfg.connectPort,
-                                            sslContext = sslContext
-                                        )
+                                        Socket().use { retrySocket ->
+                                            retrySocket.connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
+                                            retrySocket.soTimeout = 10_000
+                                            upgradeToWirelessTls(
+                                                rawSocket = retrySocket,
+                                                host = cfg.host,
+                                                port = cfg.connectPort,
+                                                sslContext = sslContext
+                                            )
+                                        }
                                     }
                                 }
                                 inputStream = tlsIn

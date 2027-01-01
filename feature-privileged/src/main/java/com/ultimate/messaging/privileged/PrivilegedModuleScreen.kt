@@ -420,7 +420,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                         }
                         val msg = res.fold(
                             onSuccess = { out ->
-                                AdbDiagLog.log("CONN_OK", "host=$host connPort=$cPort out=${out.take(80)}")
+                                AdbDiagLog.log("CONN_OK", "host=$host connPort=$cPort out=${out.take(240)}")
                                 "Connected ($host:$cPort): $out"
                             },
                             onFailure = { err ->

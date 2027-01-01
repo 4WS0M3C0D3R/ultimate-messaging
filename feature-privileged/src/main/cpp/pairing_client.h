@@ -29,9 +29,9 @@ enum class PairingErrorCode : int32_t {
 struct PairingRequest {
     std::string host;
     uint16_t port = 0;
-    std::string pin;               // 6-digit pairing code
+    std::string pin;                 // 6-digit pairing code
     std::vector<uint8_t> adb_pubkey; // AOSP android_pubkey_encode payload
-    int timeout_ms = 5000;         // Socket connect/read/write timeout
+    int timeout_ms = 5000;           // Socket connect/read/write timeout
 };
 
 struct PairingResult {
