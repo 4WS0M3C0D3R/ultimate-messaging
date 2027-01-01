@@ -88,7 +88,7 @@ struct BnCtxGuard {
 struct EcPointGuard {
     const EC_GROUP* group = nullptr;
     EC_POINT* point = nullptr;
-    EcPointGuard(const EC_GROUP* g) : group(g), point(g ? EC_POINT_new(g) : nullptr) {}
+    explicit EcPointGuard(const EC_GROUP* g) : group(g), point(g ? EC_POINT_new(g) : nullptr) {}
     ~EcPointGuard() {
         if (point) EC_POINT_free(point);
     }
@@ -417,7 +417,6 @@ bool ComputeSpake2Key(
         return false;
     }
 
-    // share = priv * G + w * M
     EcPointGuard w_m(group);
     if (!w_m.point ||
         !EC_POINT_mul(group, share.point, priv, nullptr, nullptr, bn_guard.ctx) ||
@@ -446,7 +445,6 @@ bool ComputeSpake2Key(
         return false;
     }
 
-    // shared = priv * (peer_share - w * N)
     EcPointGuard w_n(group);
     if (!w_n.point ||
         !EC_POINT_mul(group, w_n.point, nullptr, n_elem.point, w, bn_guard.ctx) ||

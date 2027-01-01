@@ -51,7 +51,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: feature-privileged/src/main/cpp/third_party/boringssl
-          key: ${{ runner.os }}-bssl-spake2-v3-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
+          key: ${{ runner.os }}-bssl-spake2-v4-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
 
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
@@ -86,18 +86,12 @@ jobs:
           set -euo pipefail
           OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
 
-          for HDR in ssl.h crypto.h aead.h; do
+          for HDR in ssl.h crypto.h aead.h hkdf.h; do
             if [ ! -f "$OUT_ROOT/include/openssl/$HDR" ]; then
               echo "MISSING_HEADER=$OUT_ROOT/include/openssl/$HDR"
               exit 1
             fi
           done
-
-          if [ ! -f "$OUT_ROOT/include/openssl/hkdf.h" ] && [ ! -f "$OUT_ROOT/include/openssl/kdf.h" ]; then
-            echo "MISSING_KDF_HEADER (neither hkdf.h nor kdf.h found)"
-            ls -la "$OUT_ROOT/include/openssl" | tail -n 40
-            exit 1
-          fi
 
           if [ -f "$OUT_ROOT/include/openssl/spake2.h" ]; then
             echo "HAVE_SPAKE2_HEADER=1"
@@ -116,8 +110,21 @@ jobs:
               ls -la "$OUT_ROOT/$ABI" || true
               exit 1
             fi
-            "$NM_BIN" -g --defined-only "$CRYPTO_A" | grep -q "EVP_AEAD_CTX_init"
-            "$NM_BIN" -g --defined-only "$SSL_A" | grep -q "SSL_CTX_new"
+
+            CRYPTO_SYMS="$("$NM_BIN" -g --defined-only "$CRYPTO_A" || true)"
+            SSL_SYMS="$("$NM_BIN" -g --defined-only "$SSL_A" || true)"
+
+            echo "$CRYPTO_SYMS" | grep -Eq 'EVP_AEAD_CTX_(init|zero_init)' || {
+              echo "FAIL: missing EVP_AEAD_CTX init symbol in $CRYPTO_A"
+              echo "$CRYPTO_SYMS" | grep -i 'aead' | head -n 20 || true
+              exit 1
+            }
+
+            echo "$SSL_SYMS" | grep -q 'SSL_CTX_new' || {
+              echo "FAIL: missing SSL_CTX_new symbol in $SSL_A"
+              echo "$SSL_SYMS" | grep -i 'SSL_CTX' | head -n 20 || true
+              exit 1
+            }
           done
 
       - name: Decode signing keystore
@@ -161,6 +168,16 @@ jobs:
         with:
           name: ultimate-messaging-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-logs
+          path: |
+            feature-privileged/.cxx/**
+            **/build/reports/**
+          if-no-files-found: ignore
 
       - name: Recreate GitHub Release with APK
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
