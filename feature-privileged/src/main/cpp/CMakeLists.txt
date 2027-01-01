@@ -7,10 +7,18 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(boringssl REQUIRED CONFIG)
 find_library(log-lib log)
 
+set(BORINGSSL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/boringssl")
+
 add_library(adb_pairing SHARED
     adb_pairing_jni.cpp
     pairing_client.cpp
 )
+
+if(EXISTS "${BORINGSSL_ROOT}/include/openssl/spake2.h")
+    target_compile_definitions(adb_pairing PRIVATE HAVE_BORINGSSL_SPAKE2=1)
+else()
+    target_compile_definitions(adb_pairing PRIVATE HAVE_BORINGSSL_SPAKE2=0)
+endif()
 
 target_include_directories(adb_pairing PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
