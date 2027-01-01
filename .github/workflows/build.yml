@@ -85,13 +85,21 @@ jobs:
         run: |
           set -euo pipefail
           OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
-          test -f "$OUT_ROOT/include/openssl/spake2.h"
+
+          echo "Checking spake2.h..."
+          ls -la "$OUT_ROOT/include/openssl/spake2.h"
+
           NM_BIN="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)"
+          echo "Using llvm-nm: ${NM_BIN:-<missing>}"
           test -n "$NM_BIN"
+
           for ABI in arm64-v8a armeabi-v7a; do
             CRYPTO_A="$OUT_ROOT/$ABI/libcrypto.a"
-            test -f "$CRYPTO_A"
-            "$NM_BIN" -g --defined-only "$CRYPTO_A" | grep -q "SPAKE2_CTX_new"
+            echo "Checking $ABI archive: $CRYPTO_A"
+            ls -la "$CRYPTO_A"
+            MATCHES="$("$NM_BIN" -g --defined-only "$CRYPTO_A" | grep -i 'spake2' || true)"
+            echo "$MATCHES"
+            echo "$MATCHES" | grep -q 'SPAKE2_CTX_new'
           done
 
       - name: Decode signing keystore
