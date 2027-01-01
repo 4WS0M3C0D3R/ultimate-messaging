@@ -51,7 +51,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: feature-privileged/src/main/cpp/third_party/boringssl
-          key: ${{ runner.os }}-bssl-spake2-v4-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
+          key: ${{ runner.os }}-bssl-spake2-v5-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
 
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
@@ -108,18 +108,20 @@ jobs:
               exit 1
             fi
 
-            CRYPTO_SYMS="$("$NM_BIN" -g --defined-only "$CRYPTO_A" || true)"
-            SSL_SYMS="$("$NM_BIN" -g --defined-only "$SSL_A" || true)"
+            CRYPTO_SYMS_FILE="$RUNNER_TEMP/crypto_${ABI}.syms"
+            SSL_SYMS_FILE="$RUNNER_TEMP/ssl_${ABI}.syms"
+            "$NM_BIN" -g --defined-only "$CRYPTO_A" > "$CRYPTO_SYMS_FILE"
+            "$NM_BIN" -g --defined-only "$SSL_A" > "$SSL_SYMS_FILE"
 
-            echo "$CRYPTO_SYMS" | grep -Fq 'EVP_AEAD_CTX_init' || {
+            LC_ALL=C grep -Fq 'EVP_AEAD_CTX_init' "$CRYPTO_SYMS_FILE" || {
               echo "FAIL: missing EVP_AEAD_CTX_init symbol in $CRYPTO_A"
-              echo "$CRYPTO_SYMS" | grep -Fi 'aead' | head -n 20 || true
+              LC_ALL=C grep -Fi 'aead' "$CRYPTO_SYMS_FILE" | head -n 20 || true
               exit 1
             }
 
-            echo "$SSL_SYMS" | grep -Fq 'SSL_CTX_new' || {
+            LC_ALL=C grep -Fq 'SSL_CTX_new' "$SSL_SYMS_FILE" || {
               echo "FAIL: missing SSL_CTX_new symbol in $SSL_A"
-              echo "$SSL_SYMS" | grep -Fi 'SSL_CTX' | head -n 20 || true
+              LC_ALL=C grep -Fi 'SSL_CTX' "$SSL_SYMS_FILE" | head -n 20 || true
               exit 1
             }
           done
