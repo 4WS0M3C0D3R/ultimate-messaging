@@ -684,9 +684,18 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     BIO* cert_bio = BIO_new_mem_buf(req.client_cert_pem.data(), static_cast<int>(req.client_cert_pem.size()));
     X509* client_cert = cert_bio ? PEM_read_bio_X509(cert_bio, nullptr, nullptr, nullptr) : nullptr;
     if (!client_cert || SSL_CTX_use_certificate(ctx_guard.ctx, client_cert) != 1) {
+        unsigned long err = ERR_get_error();
+        char err_buf[256]{};
+        if (err != 0) ERR_error_string_n(err, err_buf, sizeof(err_buf));
+        ERR_clear_error();
         if (client_cert) X509_free(client_cert);
         if (cert_bio) BIO_free(cert_bio);
-        return Fail(PairingErrorCode::kSslCtxFailed, "ssl_use_cert", "SSL_CTX_use_certificate failed");
+        std::string msg = "SSL_CTX_use_certificate failed";
+        if (err != 0) {
+            msg += ": ";
+            msg += err_buf;
+        }
+        return Fail(PairingErrorCode::kSslCtxFailed, "ssl_use_cert", msg);
     }
     X509_free(client_cert);
     BIO_free(cert_bio);

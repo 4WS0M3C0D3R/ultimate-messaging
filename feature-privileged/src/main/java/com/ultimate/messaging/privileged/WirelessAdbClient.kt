@@ -161,6 +161,9 @@ object WirelessAdbClient {
 
         val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
         val kp = kpg.generateKeyPair()
+        val pubSpki = kp.public.encoded
+        check(pubSpki.isNotEmpty()) { "Generated RSA public key SPKI is empty" }
+
         val keyPem = toPem("PRIVATE KEY", kp.private.encoded)
         val certDer = buildSelfSignedX509V1Der(kp, "ultimate-adb-tls")
         val certPem = toPem("CERTIFICATE", certDer)
@@ -171,6 +174,10 @@ object WirelessAdbClient {
             keyFile.setReadable(false, false)
             keyFile.setReadable(true, true)
         }
+        AdbDiagLog.log(
+            "PAIR_PEM",
+            "generated certLen=${certPem.length} keyLen=${keyPem.length} pubSpki=${pubSpki.size}"
+        )
         return certPem to keyPem
     }
 
@@ -199,9 +206,13 @@ object WirelessAdbClient {
         )
         val algId = derSeq(oidSha256WithRsa, byteArrayOf(0x05, 0x00))
 
-        val serialBytes = BigInteger(64, SecureRandom()).abs().let {
+        val serialBig = BigInteger(63, SecureRandom()).let {
             if (it == BigInteger.ZERO) BigInteger.ONE else it
-        }.toByteArray()
+        }
+        var serialBytes = serialBig.toByteArray()
+        if (serialBytes.isNotEmpty() && (serialBytes[0].toInt() and 0x80) != 0) {
+            serialBytes = byteArrayOf(0x00) + serialBytes
+        }
         val serial = derTlv(0x02, serialBytes)
 
         val oidCommonName = byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x03)
@@ -320,6 +331,7 @@ object WirelessAdbClient {
             AdbDiagLog.log("NATIVE_PAIR", "host=$cleanHost pairPort=$pairingPort")
 
             val (certPem, keyPem) = getOrCreatePairingPem(context)
+            AdbDiagLog.log("PAIR_PEM", "certLen=${certPem.length} keyLen=${keyPem.length}")
             val outcome = AdbNativePairing.pairWithCertDetailed(
                 host = cleanHost,
                 port = pairingPort,
