@@ -92,7 +92,8 @@ jobs:
 
           for HDR in ssl.h crypto.h aead.h hkdf.h; do
             if [ ! -f "$OUT_ROOT/include/openssl/$HDR" ]; then
-              echo "MISSING HEADER: $OUT_ROOT/include/openssl/$HDR"
+              echo "MISSING_HEADER=$OUT_ROOT/include/openssl/$HDR"
+              ls -la "$OUT_ROOT/include/openssl" | grep -E 'ssl\.h|hkdf\.h|evp\.h' || true
               exit 1
             fi
           done
