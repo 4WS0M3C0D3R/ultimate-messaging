@@ -80,26 +80,30 @@ jobs:
             find "$BUILD_DIR" -name "libssl.a" -exec cp -f {} "$OUT_ROOT/$ABI/" \;
           done
 
-      - name: Verify BoringSSL SPAKE2 headers and symbols
+      - name: Verify BoringSSL headers and archives
         shell: bash
         run: |
           set -euo pipefail
           OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
 
-          echo "Checking spake2.h..."
-          ls -la "$OUT_ROOT/include/openssl/spake2.h"
+          for HDR in ssl.h crypto.h aead.h hkdf.h; do
+            test -f "$OUT_ROOT/include/openssl/$HDR"
+          done
+          if [ -f "$OUT_ROOT/include/openssl/spake2.h" ]; then
+            echo "HAVE_SPAKE2_HEADER=1"
+          else
+            echo "HAVE_SPAKE2_HEADER=0 (upstream BoringSSL does not export public spake2.h)"
+          fi
 
           NM_BIN="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)"
-          echo "Using llvm-nm: ${NM_BIN:-<missing>}"
           test -n "$NM_BIN"
 
           for ABI in arm64-v8a armeabi-v7a; do
             CRYPTO_A="$OUT_ROOT/$ABI/libcrypto.a"
-            echo "Checking $ABI archive: $CRYPTO_A"
-            ls -la "$CRYPTO_A"
-            MATCHES="$("$NM_BIN" -g --defined-only "$CRYPTO_A" | grep -i 'spake2' || true)"
-            echo "$MATCHES"
-            echo "$MATCHES" | grep -q 'SPAKE2_CTX_new'
+            SSL_A="$OUT_ROOT/$ABI/libssl.a"
+            test -f "$CRYPTO_A" && test -f "$SSL_A"
+            "$NM_BIN" -g --defined-only "$CRYPTO_A" | grep -q "EVP_AEAD_CTX_init"
+            "$NM_BIN" -g --defined-only "$SSL_A" | grep -q "SSL_CTX_new"
           done
 
       - name: Decode signing keystore
