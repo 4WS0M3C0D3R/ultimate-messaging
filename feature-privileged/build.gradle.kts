@@ -7,6 +7,8 @@ plugins {
 android {
     namespace = "com.ultimate.messaging.privileged"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+
     defaultConfig {
         minSdk = 29
         externalNativeBuild {
