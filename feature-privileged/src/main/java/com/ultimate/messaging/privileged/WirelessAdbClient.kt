@@ -197,6 +197,8 @@ object WirelessAdbClient {
             byteArrayOf(tag.toByte()) + derLen(body.size) + body
         fun derSeq(vararg items: ByteArray): ByteArray =
             derTlv(0x30, items.fold(ByteArray(0)) { acc, b -> acc + b })
+        fun derSet(vararg items: ByteArray): ByteArray =
+            derTlv(0x31, items.fold(ByteArray(0)) { acc, b -> acc + b })
         fun derBitString(bytes: ByteArray, unusedBits: Int = 0): ByteArray =
             derTlv(0x03, byteArrayOf(unusedBits.toByte()) + bytes)
 
@@ -217,7 +219,7 @@ object WirelessAdbClient {
 
         val oidCommonName = byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x03)
         val cnVal = commonName.toByteArray(Charsets.UTF_8)
-        val name = derSeq(derSeq(derSeq(oidCommonName, derTlv(0x0C, cnVal))))
+        val name = derSeq(derSet(derSeq(oidCommonName, derTlv(0x0C, cnVal))))
 
         val nowMs = System.currentTimeMillis()
         val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply {
