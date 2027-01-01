@@ -179,6 +179,7 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
   
         scope.launch {
             busy = true
+            var usedLocalFallback = false
             val res = when (transport) {
                 ShellTransport.AUTO -> {
                     val primary = PrivilegedBridge.runShell(context, trimmed, transport = transport)
@@ -187,18 +188,17 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
                     } else {
                         val errMsg = primary.exceptionOrNull()?.message ?: "privileged shell failed"
                         AdbDiagLog.log("SHELL_FALLBACK", "AUTO -> /system/bin/sh ($errMsg)")
+                        usedLocalFallback = true
                         AdbDiagLog.execLocalShell(trimmed, context.filesDir)
                     }
                 }
                 else -> PrivilegedBridge.runShell(context, trimmed, transport = transport)
             }
-            val outPrompt = if (
+            val outPrompt = when {
+                usedLocalFallback -> "auto[lsh]>"
                 transport.name.equals("ROOT", ignoreCase = true) ||
-                transport.name.equals("SU", ignoreCase = true)
-            ) {
-                "su>"
-            } else {
-                "${transport.name.lowercase()}>"
+                    transport.name.equals("SU", ignoreCase = true) -> "su>"
+                else -> "${transport.name.lowercase()}>"
             }
             val block = res.fold(
                 onSuccess = { out -> "$outPrompt $trimmed\n${out.ifBlank { "(empty output)" }}" },

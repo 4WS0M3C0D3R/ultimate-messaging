@@ -81,6 +81,16 @@ adb::pairing::PairingResult RunPairingJni(
             pubkeyLen,
             reinterpret_cast<jbyte*>(req.adb_pubkey.data())
         );
+        if (env->ExceptionCheck()) {
+            if (hostChars) env->ReleaseStringUTFChars(host, hostChars);
+            if (pinChars) env->ReleaseStringUTFChars(pin, pinChars);
+            env->ExceptionClear();
+            return adb::pairing::PairingResult{
+                static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs),
+                "jni_pubkey",
+                "JNI exception while copying adbPubkey"
+            };
+        }
     }
 
     if (hostChars) env->ReleaseStringUTFChars(host, hostChars);

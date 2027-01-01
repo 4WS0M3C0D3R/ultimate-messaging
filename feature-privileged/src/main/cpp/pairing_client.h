@@ -42,4 +42,8 @@ struct PairingResult {
 
 PairingResult RunSpake2Pairing(const PairingRequest& req);
 
+inline int32_t ToErrorCode(PairingErrorCode code) {
+    return static_cast<int32_t>(code);
+}
+
 } // namespace adb::pairing

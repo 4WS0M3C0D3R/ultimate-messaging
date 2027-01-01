@@ -17,9 +17,14 @@ set(BSSL_SSL_LIB "${BORINGSSL_ROOT}/${ANDROID_ABI}/libssl.a")
 if(NOT EXISTS "${BSSL_INCLUDE_DIR}/openssl/ssl.h")
     message(FATAL_ERROR "Missing BoringSSL headers at: ${BSSL_INCLUDE_DIR}/openssl/ssl.h")
 endif()
+set(HAVE_SPAKE2_HEADER 0)
+if(EXISTS "${BSSL_INCLUDE_DIR}/openssl/spake2.h")
+    set(HAVE_SPAKE2_HEADER 1)
+endif()
+
 if(NOT EXISTS "${BSSL_INCLUDE_DIR}/openssl/curve25519.h")
     message(FATAL_ERROR
-        "Missing BoringSSL SPAKE2/Curve25519 header at: ${BSSL_INCLUDE_DIR}/openssl/curve25519.h."
+        "Missing BoringSSL Curve25519 header at: ${BSSL_INCLUDE_DIR}/openssl/curve25519.h."
     )
 endif()
 if(NOT EXISTS "${BSSL_CRYPTO_LIB}")
@@ -40,7 +45,7 @@ target_include_directories(adb_pairing PRIVATE
 )
 
 target_compile_definitions(adb_pairing PRIVATE
-    ADB_PAIRING_HAS_SPAKE2=1
+    ADB_PAIRING_HAS_SPAKE2=${HAVE_SPAKE2_HEADER}
 )
 
 add_library(bssl_ssl STATIC IMPORTED)

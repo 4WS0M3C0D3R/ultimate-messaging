@@ -351,19 +351,34 @@ object WirelessAdbClient {
                                 if (stlsAttempted) error("Duplicate STLS negotiation")
                                 stlsAttempted = true
                                 writeAdbMessage(dout, CMD_STLS, 0, 0, ByteArray(0))
-                                val (tlsIn, tlsOut) = try {
-                                    upgradeToWirelessTls(
-                                        rawSocket = rawSocket,
-                                        host = cfg.host,
-                                        port = cfg.connectPort,
-                                        sslContext = sslContext
-                                    )
-                                } catch (e: javax.net.ssl.SSLHandshakeException) {
-                                    if (!includeClientCert) throw e
-                                    AdbDiagLog.log("TLS_RETRY_NO_KM", "Retrying TLS without Keystore KeyManager", e)
-                                    includeClientCert = false
-                                    sslContext = buildTrustAllSslContext(includeClientCert = false)
-                                    throw e
+                                val (tlsIn, tlsOut) = run {
+                                    try {
+                                        upgradeToWirelessTls(
+                                            rawSocket = rawSocket,
+                                            host = cfg.host,
+                                            port = cfg.connectPort,
+                                            sslContext = sslContext
+                                        )
+                                    } catch (e: javax.net.ssl.SSLHandshakeException) {
+                                        if (!includeClientCert) throw e
+                                        AdbDiagLog.log(
+                                            "TLS_RETRY_NO_KM",
+                                            "Retrying TLS without Keystore KeyManager",
+                                            e
+                                        )
+                                        includeClientCert = false
+                                        sslContext = buildTrustAllSslContext(includeClientCert = false)
+                                        // Re-open or retry handshake on a fresh socket if the server closed after abort
+                                        upgradeToWirelessTls(
+                                            rawSocket = Socket().apply {
+                                                connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
+                                                soTimeout = 10_000
+                                            },
+                                            host = cfg.host,
+                                            port = cfg.connectPort,
+                                            sslContext = sslContext
+                                        )
+                                    }
                                 }
                                 inputStream = tlsIn
                                 outputStream = tlsOut
