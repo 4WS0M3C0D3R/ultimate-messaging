@@ -66,25 +66,44 @@ object PrivilegedBridge {
             )
         }
 
+    data class ShellExecResult(
+        val output: String,
+        val prompt: String,
+        val transportUsed: ShellTransport
+    )
+
+    suspend fun runShellSession(
+        context: Context,
+        command: String,
+        transport: ShellTransport = ShellTransport.AUTO
+    ): Result<ShellExecResult> = when (transport) {
+        ShellTransport.DAEMON_2000 -> runDaemon2000Shell(context, command)
+            .map { ShellExecResult(it, "d2000>", ShellTransport.DAEMON_2000) }
+        ShellTransport.ROOT_SU -> runRootShell(command)
+            .map { ShellExecResult(it, "root#", ShellTransport.ROOT_SU) }
+        ShellTransport.WIRELESS_ADB -> WirelessAdbClient.execShell(context, command)
+            .map { ShellExecResult(it, "adb>", ShellTransport.WIRELESS_ADB) }
+        ShellTransport.AUTO -> {
+            val daemonResult = runDaemon2000Shell(context, command)
+            if (daemonResult.isSuccess) {
+                Result.success(ShellExecResult(daemonResult.getOrThrow(), "d2000>", ShellTransport.DAEMON_2000))
+            } else {
+                val rootResult = runRootShell(command)
+                if (rootResult.isSuccess) {
+                    Result.success(ShellExecResult(rootResult.getOrThrow(), "root>", ShellTransport.ROOT_SU))
+                } else {
+                    WirelessAdbClient.execShell(context, command)
+                        .map { ShellExecResult(it, "adb>", ShellTransport.WIRELESS_ADB) }
+                }
+            }
+        }
+    }
+
     suspend fun runShell(
         context: Context,
         command: String,
         transport: ShellTransport = ShellTransport.AUTO
-    ): Result<String> = when (transport) {
-        ShellTransport.DAEMON_2000 -> runDaemon2000Shell(context, command)
-        ShellTransport.ROOT_SU -> runRootShell(command)
-        ShellTransport.WIRELESS_ADB -> WirelessAdbClient.execShell(context, command)
-        ShellTransport.AUTO -> {
-            val daemonResult = runDaemon2000Shell(context, command)
-            if (daemonResult.isSuccess) {
-                daemonResult
-            } else {
-                val rootResult = runRootShell(command)
-                if (rootResult.isSuccess) rootResult
-                else WirelessAdbClient.execShell(context, command)
-            }
-        }
-    }
+    ): Result<String> = runShellSession(context, command, transport).map { it.output }
 
     private suspend fun runDaemon2000Shell(context: Context, command: String): Result<String> =
         withContext(Dispatchers.IO) {

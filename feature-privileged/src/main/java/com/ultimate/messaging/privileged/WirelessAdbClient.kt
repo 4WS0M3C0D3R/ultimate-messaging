@@ -241,6 +241,7 @@ object WirelessAdbClient {
                 "code=${outcome.code} stage=${outcome.stage} detail=${outcome.detail}"
             )
             if (outcome.code != 0) {
+                AdbDiagLog.captureNativeLogcatTail(maxLines = 60)
                 error(
                     "Native SPAKE2 pairing failed (code=${outcome.code}, stage=${outcome.stage}): ${outcome.detail}"
                 )

@@ -52,6 +52,58 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 
+private fun ansiColor(code: Int): Color? = when (code) {
+    30 -> Color(0xFF455A64)
+    31, 91 -> Color(0xFFFF5252)
+    32, 92 -> Color(0xFF00E676)
+    33, 93 -> Color(0xFFFFCA28)
+    34, 94 -> Color(0xFF64B5F6)
+    35, 95 -> Color(0xFFEA80FC)
+    36, 96 -> Color(0xFF00E5FF)
+    37, 97 -> Color(0xFFECEFF1)
+    else -> null
+}
+
+private fun renderConsoleEntry(entry: AdbDiagLog.ConsoleEntry): AnnotatedString = buildAnnotatedString {
+    val tagColor = when (entry.kind) {
+        AdbDiagLog.ConsoleKind.LOG_ERR, AdbDiagLog.ConsoleKind.CMD_ERR -> Color(0xFFFF5252)
+        AdbDiagLog.ConsoleKind.LOG_WARN, AdbDiagLog.ConsoleKind.PAIR -> Color(0xFFFFCA28)
+        AdbDiagLog.ConsoleKind.TLS, AdbDiagLog.ConsoleKind.NATIVE -> Color(0xFF00E5FF)
+        AdbDiagLog.ConsoleKind.MDNS -> Color(0xFF64B5F6)
+        AdbDiagLog.ConsoleKind.CMD_IN -> Color(0xFF00E676)
+        else -> Color(0xFF90A4AE)
+    }
+    withStyle(SpanStyle(color = Color(0xFF78909C))) {
+        append("[${entry.tag}] ")
+    }
+    entry.prompt?.let { p ->
+        val pColor = when {
+            p.startsWith("root") -> Color(0xFFFF5252)
+            p.startsWith("adb") -> Color(0xFF00E5FF)
+            else -> Color(0xFF00E676)
+        }
+        withStyle(SpanStyle(color = pColor, fontWeight = FontWeight.Bold)) { append("$p ") }
+    }
+    if (!entry.isAnsi) {
+        withStyle(SpanStyle(color = tagColor)) { append(entry.text) }
+        return@buildAnnotatedString
+    }
+    var cursor = 0
+    var activeColor = tagColor
+    for (m in ANSI_SGR_REGEX.findAll(entry.text)) {
+        if (m.range.first > cursor) {
+            withStyle(SpanStyle(color = activeColor)) { append(entry.text.substring(cursor, m.range.first)) }
+        }
+        val codes = m.groupValues[1].split(';').mapNotNull { it.toIntOrNull() }
+        if (codes.isEmpty() || 0 in codes) activeColor = tagColor
+        else codes.forEach { ansiColor(it)?.let { c -> activeColor = c } }
+        cursor = m.range.last + 1
+    }
+    if (cursor < entry.text.length) {
+        withStyle(SpanStyle(color = activeColor)) { append(entry.text.substring(cursor)) }
+    }
+}
+
 @Composable
 fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -179,35 +231,25 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
   
         scope.launch {
             busy = true
-            var usedLocalFallback = false
-            val res = when (transport) {
-                ShellTransport.AUTO -> {
-                    val primary = PrivilegedBridge.runShell(context, trimmed, transport = transport)
-                    if (primary.isSuccess) {
-                        primary
-                    } else {
-                        val errMsg = primary.exceptionOrNull()?.message ?: "privileged shell failed"
-                        AdbDiagLog.log("SHELL_FALLBACK", "AUTO -> /system/bin/sh ($errMsg)")
-                        usedLocalFallback = true
-                        AdbDiagLog.execLocalShell(trimmed, context.filesDir)
-                    }
-                }
-                else -> PrivilegedBridge.runShell(context, trimmed, transport = transport)
+            val sessionRes = PrivilegedBridge.runShellSession(context, trimmed, transport = transport)
+            if (sessionRes.isSuccess) {
+                val s = sessionRes.getOrThrow()
+                AdbDiagLog.appendCommand(s.prompt, trimmed, s.output)
+            } else if (transport == ShellTransport.AUTO) {
+                val errMsg = sessionRes.exceptionOrNull()?.message ?: "privileged shell failed"
+                AdbDiagLog.log("SHELL_FALLBACK", "AUTO -> /system/bin/sh ($errMsg)")
+                val localRes = AdbDiagLog.execLocalShell(trimmed, context.filesDir)
+                localRes.fold(
+                    onSuccess = { AdbDiagLog.appendCommand("auto[lsh]>", trimmed, it) },
+                    onFailure = { AdbDiagLog.appendCommand("auto[lsh]>", trimmed, "[ERROR] ${it.message}", isError = true) }
+                )
+            } else {
+                val prompt = if (transport == ShellTransport.ROOT_SU) "root#" else "${transport.name.lowercase()}>"
+                val errMsg = sessionRes.exceptionOrNull()?.message ?: "shell failed"
+                AdbDiagLog.appendCommand(prompt, trimmed, "[ERROR] $errMsg", isError = true)
             }
-            val outPrompt = when {
-                usedLocalFallback -> "auto[lsh]>"
-                transport.name.equals("ROOT", ignoreCase = true) ||
-                    transport.name.equals("SU", ignoreCase = true) -> "su>"
-                else -> "${transport.name.lowercase()}>"
-            }
-            val block = res.fold(
-                onSuccess = { out -> "$outPrompt $trimmed\n${out.ifBlank { "(empty output)" }}" },
-                onFailure = { err -> "$outPrompt $trimmed\n[ERROR] ${err.message}" }
-            )
-            appendTerminal(block)
             busy = false
         }
-    }
 
     LaunchedEffect(Unit) {
         AdbDiagLog.init(context)
@@ -583,13 +625,12 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             ) { Text("↓") }
   
             OutlinedButton(
-                enabled = combinedConsole.isNotBlank(),
+                enabled = visibleEntries.isNotEmpty(),
                 onClick = {
-                    terminalOutput = ""
                     AdbDiagLog.clear()
                 }
             ) { Text("Clear") }
-  
+
             FilterChip(
                 selected = forceLocalShell,
                 onClick = { forceLocalShell = !forceLocalShell },
@@ -597,9 +638,12 @@ fun PrivilegedModuleScreen(modifier: Modifier = Modifier) {
             )
 
             IconButton(
-                enabled = combinedConsole.isNotBlank(),
+                enabled = visibleEntries.isNotEmpty(),
                 onClick = {
-                    clipboardManager.setText(AnnotatedString(combinedConsole))
+                    val copiedText = visibleEntries.joinToString("\n") { entry ->
+                        "[${entry.tag}] ${entry.prompt?.plus(" ") ?: ""}${entry.text}"
+                    }
+                    clipboardManager.setText(AnnotatedString(copiedText))
                     Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                 }
             ) {
