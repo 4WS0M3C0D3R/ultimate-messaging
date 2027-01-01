@@ -71,14 +71,27 @@ object PrivilegedBridge {
         command: String,
         transport: ShellTransport = ShellTransport.AUTO
     ): Result<String> = when (transport) {
+        ShellTransport.DAEMON_2000 -> runDaemon2000Shell(context, command)
         ShellTransport.ROOT_SU -> runRootShell(command)
         ShellTransport.WIRELESS_ADB -> WirelessAdbClient.execShell(context, command)
         ShellTransport.AUTO -> {
-            val rootResult = runRootShell(command)
-            if (rootResult.isSuccess) rootResult
-            else WirelessAdbClient.execShell(context, command)
+            val daemonResult = runDaemon2000Shell(context, command)
+            if (daemonResult.isSuccess) {
+                daemonResult
+            } else {
+                val rootResult = runRootShell(command)
+                if (rootResult.isSuccess) rootResult
+                else WirelessAdbClient.execShell(context, command)
+            }
         }
     }
+
+    private suspend fun runDaemon2000Shell(context: Context, command: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                error("DAEMON_2000 transport is not implemented yet")
+            }
+        }
 
     suspend fun runRootShell(command: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
