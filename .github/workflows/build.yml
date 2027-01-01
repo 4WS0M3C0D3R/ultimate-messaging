@@ -85,6 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<unset>}"
 
           for HDR in ssl.h crypto.h aead.h hkdf.h; do
             if [ ! -f "$OUT_ROOT/include/openssl/$HDR" ]; then
@@ -93,18 +94,14 @@ jobs:
             fi
           done
 
-          if [ -f "$OUT_ROOT/include/openssl/spake2.h" ]; then
-            echo "HAVE_SPAKE2_HEADER=1"
-          else
-            echo "HAVE_SPAKE2_HEADER=0 (upstream BoringSSL does not export public spake2.h)"
-          fi
-
-          NM_BIN="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)"
+          NM_BIN="$(find "${ANDROID_NDK_HOME:-/nonexistent}/toolchains/llvm/prebuilt" -name llvm-nm 2>/dev/null | head -n 1 || true)"
+          echo "NM_BIN=${NM_BIN:-<empty>}"
           test -n "$NM_BIN"
 
           for ABI in arm64-v8a armeabi-v7a; do
             CRYPTO_A="$OUT_ROOT/$ABI/libcrypto.a"
             SSL_A="$OUT_ROOT/$ABI/libssl.a"
+            echo "Checking $ABI ($CRYPTO_A, $SSL_A)"
             if [ ! -f "$CRYPTO_A" ] || [ ! -f "$SSL_A" ]; then
               echo "MISSING_ARCHIVE for $ABI"
               ls -la "$OUT_ROOT/$ABI" || true
@@ -114,15 +111,15 @@ jobs:
             CRYPTO_SYMS="$("$NM_BIN" -g --defined-only "$CRYPTO_A" || true)"
             SSL_SYMS="$("$NM_BIN" -g --defined-only "$SSL_A" || true)"
 
-            echo "$CRYPTO_SYMS" | grep -Eq 'EVP_AEAD_CTX_(init|zero_init)' || {
-              echo "FAIL: missing EVP_AEAD_CTX init symbol in $CRYPTO_A"
-              echo "$CRYPTO_SYMS" | grep -i 'aead' | head -n 20 || true
+            echo "$CRYPTO_SYMS" | grep -Fq 'EVP_AEAD_CTX_init' || {
+              echo "FAIL: missing EVP_AEAD_CTX_init symbol in $CRYPTO_A"
+              echo "$CRYPTO_SYMS" | grep -Fi 'aead' | head -n 20 || true
               exit 1
             }
 
-            echo "$SSL_SYMS" | grep -q 'SSL_CTX_new' || {
+            echo "$SSL_SYMS" | grep -Fq 'SSL_CTX_new' || {
               echo "FAIL: missing SSL_CTX_new symbol in $SSL_A"
-              echo "$SSL_SYMS" | grep -i 'SSL_CTX' | head -n 20 || true
+              echo "$SSL_SYMS" | grep -Fi 'SSL_CTX' | head -n 20 || true
               exit 1
             }
           done
