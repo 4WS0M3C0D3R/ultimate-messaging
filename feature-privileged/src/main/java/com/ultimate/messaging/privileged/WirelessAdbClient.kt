@@ -181,7 +181,6 @@ object WirelessAdbClient {
                     KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
                         init(ks, null)
                     }.keyManagers
-                }
                 } else {
                     AdbDiagLog.log("TLS_KM", "alias=$KEYSTORE_ALIAS missing or not a key entry; using null KeyManagers")
                     null
@@ -190,13 +189,13 @@ object WirelessAdbClient {
                 AdbDiagLog.log("TLS_KM_ERR", "Failed initializing KeyManagerFactory", err)
             }.getOrNull()
         }
-    
+
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         })
-    
+
         return SSLContext.getInstance("TLS").apply {
             init(keyManagers, trustAll, SecureRandom())
         }
@@ -330,113 +329,119 @@ object WirelessAdbClient {
                 var includeClientCert = true
                 var sslContext = buildTrustAllSslContext(includeClientCert = true)
 
-                Socket().use { rawSocket ->
-                    rawSocket.connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
-                    rawSocket.soTimeout = 10_000
+                var retrySocket: Socket? = null
+                try {
+                    Socket().use { rawSocket ->
+                        rawSocket.connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
+                        rawSocket.soTimeout = 10_000
 
-                    var inputStream: InputStream = rawSocket.inputStream
-                    var outputStream: OutputStream = rawSocket.outputStream
-                    var din = DataInputStream(inputStream)
-                    var dout = DataOutputStream(outputStream)
+                        var inputStream: InputStream = rawSocket.inputStream
+                        var outputStream: OutputStream = rawSocket.outputStream
+                        var din = DataInputStream(inputStream)
+                        var dout = DataOutputStream(outputStream)
 
-                    val banner = "host::features=shell_v2,cmd\u0000".toByteArray(Charsets.UTF_8)
-                    writeAdbMessage(dout, CMD_CNXN, ADB_VERSION, MAX_PAYLOAD, banner)
+                        val banner = "host::features=shell_v2,cmd\u0000".toByteArray(Charsets.UTF_8)
+                        writeAdbMessage(dout, CMD_CNXN, ADB_VERSION, MAX_PAYLOAD, banner)
 
-                    var connected = false
-                    var authAttempts = 0
-                    var stlsAttempted = false
+                        var connected = false
+                        var authAttempts = 0
+                        var stlsAttempted = false
 
-                    while (!connected) {
-                        val msg = readAdbMessage(din)
-                        when (msg.cmd) {
-                            CMD_CNXN -> connected = true
-                            CMD_STLS -> {
-                                if (stlsAttempted) error("Duplicate STLS negotiation")
-                                stlsAttempted = true
-                                writeAdbMessage(dout, CMD_STLS, 0, 0, ByteArray(0))
-                                val (tlsIn, tlsOut) = run {
-                                    try {
-                                        upgradeToWirelessTls(
-                                            rawSocket = rawSocket,
-                                            host = cfg.host,
-                                            port = cfg.connectPort,
-                                            sslContext = sslContext
-                                        )
-                                    } catch (e: javax.net.ssl.SSLHandshakeException) {
-                                        if (!includeClientCert) throw e
-                                        AdbDiagLog.log(
-                                            "TLS_RETRY_NO_KM",
-                                            "Retrying TLS without Keystore KeyManager",
-                                            e
-                                        )
-                                        includeClientCert = false
-                                        sslContext = buildTrustAllSslContext(includeClientCert = false)
-                                        Socket().use { retrySocket ->
-                                            retrySocket.connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
-                                            retrySocket.soTimeout = 10_000
+                        while (!connected) {
+                            val msg = readAdbMessage(din)
+                            when (msg.cmd) {
+                                CMD_CNXN -> connected = true
+                                CMD_STLS -> {
+                                    if (stlsAttempted) error("Duplicate STLS negotiation")
+                                    stlsAttempted = true
+                                    writeAdbMessage(dout, CMD_STLS, 0, 0, ByteArray(0))
+                                    val (tlsIn, tlsOut) = run {
+                                        try {
                                             upgradeToWirelessTls(
-                                                rawSocket = retrySocket,
+                                                rawSocket = rawSocket,
+                                                host = cfg.host,
+                                                port = cfg.connectPort,
+                                                sslContext = sslContext
+                                            )
+                                        } catch (e: javax.net.ssl.SSLHandshakeException) {
+                                            if (!includeClientCert) throw e
+                                            AdbDiagLog.log(
+                                                "TLS_RETRY_NO_KM",
+                                                "Retrying TLS without Keystore KeyManager",
+                                                e
+                                            )
+                                            includeClientCert = false
+                                            sslContext = buildTrustAllSslContext(includeClientCert = false)
+                                            val nextSocket = Socket().apply {
+                                                connect(InetSocketAddress(cfg.host, cfg.connectPort), 3_000)
+                                                soTimeout = 10_000
+                                            }
+                                            retrySocket = nextSocket
+                                            upgradeToWirelessTls(
+                                                rawSocket = nextSocket,
                                                 host = cfg.host,
                                                 port = cfg.connectPort,
                                                 sslContext = sslContext
                                             )
                                         }
                                     }
+                                    inputStream = tlsIn
+                                    outputStream = tlsOut
+                                    din = DataInputStream(inputStream)
+                                    dout = DataOutputStream(outputStream)
+                                    writeAdbMessage(dout, CMD_CNXN, ADB_VERSION, MAX_PAYLOAD, banner)
                                 }
-                                inputStream = tlsIn
-                                outputStream = tlsOut
-                                din = DataInputStream(inputStream)
-                                dout = DataOutputStream(outputStream)
-                                writeAdbMessage(dout, CMD_CNXN, ADB_VERSION, MAX_PAYLOAD, banner)
-                            }
-                            CMD_AUTH -> {
-                                authAttempts++
-                                if (authAttempts > 3) error("ADB authentication rejected")
-                                if (msg.arg0 == 1) {
-                                    val sig = Signature.getInstance("SHA256withRSA").apply {
-                                        initSign(privateKey)
-                                        update(msg.payload)
-                                    }.sign()
-                                    writeAdbMessage(dout, CMD_AUTH, 2, 0, sig)
-                                } else {
-                                    val pubKey = encodeAdbPublicKey(cert, "ultimate@device")
-                                    writeAdbMessage(dout, CMD_AUTH, 3, 0, pubKey)
+                                CMD_AUTH -> {
+                                    authAttempts++
+                                    if (authAttempts > 3) error("ADB authentication rejected")
+                                    if (msg.arg0 == 1) {
+                                        val sig = Signature.getInstance("SHA256withRSA").apply {
+                                            initSign(privateKey)
+                                            update(msg.payload)
+                                        }.sign()
+                                        writeAdbMessage(dout, CMD_AUTH, 2, 0, sig)
+                                    } else {
+                                        val pubKey = encodeAdbPublicKey(cert, "ultimate@device")
+                                        writeAdbMessage(dout, CMD_AUTH, 3, 0, pubKey)
+                                    }
                                 }
-                            }
-                            else -> {
-                                if (cfg.paired && !stlsAttempted) {
-                                    error(
-                                        "Expected STLS for paired wireless ADB on ${cfg.host}:${cfg.connectPort}, got 0x${msg.cmd.toString(16)}"
-                                    )
+                                else -> {
+                                    if (cfg.paired && !stlsAttempted) {
+                                        error(
+                                            "Expected STLS for paired wireless ADB on ${cfg.host}:${cfg.connectPort}, got 0x${msg.cmd.toString(16)}"
+                                        )
+                                    }
+                                    error("Unexpected ADB handshake cmd: 0x${msg.cmd.toString(16)}")
                                 }
-                                error("Unexpected ADB handshake cmd: 0x${msg.cmd.toString(16)}")
                             }
                         }
-                    }
 
-                    val localId = 1
-                    val target = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
-                    writeAdbMessage(dout, CMD_OPEN, localId, 0, target)
+                        val localId = 1
+                        val target = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
+                        writeAdbMessage(dout, CMD_OPEN, localId, 0, target)
 
-                    val outBuf = ByteArrayOutputStream()
-                    var remoteId = 0
-                    while (true) {
-                        val msg = readAdbMessage(din)
-                        when (msg.cmd) {
-                            CMD_OKAY -> remoteId = msg.arg0
-                            CMD_WRTE -> {
-                                outBuf.write(msg.payload)
-                                writeAdbMessage(dout, CMD_OKAY, localId, msg.arg0, ByteArray(0))
-                            }
-                            CMD_CLSE -> {
-                                if (remoteId != 0) {
-                                    writeAdbMessage(dout, CMD_CLSE, localId, remoteId, ByteArray(0))
+                        val outBuf = ByteArrayOutputStream()
+                        var remoteId = 0
+                        while (true) {
+                            val msg = readAdbMessage(din)
+                            when (msg.cmd) {
+                                CMD_OKAY -> remoteId = msg.arg0
+                                CMD_WRTE -> {
+                                    outBuf.write(msg.payload)
+                                    writeAdbMessage(dout, CMD_OKAY, localId, msg.arg0, ByteArray(0))
                                 }
-                                break
+                                CMD_CLSE -> {
+                                    if (remoteId != 0) {
+                                        writeAdbMessage(dout, CMD_CLSE, localId, remoteId, ByteArray(0))
+                                    }
+                                    break
+                                }
                             }
                         }
+                        outBuf.toString(Charsets.UTF_8.name()).trim()
                     }
-                    outBuf.toString(Charsets.UTF_8.name()).trim()
+                } finally {
+                    runCatching { retrySocket?.close() }
                 }
             }
         }
