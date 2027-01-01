@@ -96,6 +96,43 @@ struct EcPointGuard {
     EcPointGuard& operator=(const EcPointGuard&) = delete;
 };
 
+struct Spake2Session {
+    EC_GROUP* group = nullptr;
+    BN_CTX* bn_ctx = nullptr;
+    BIGNUM* priv = nullptr;
+    BIGNUM* w = nullptr;
+    EC_POINT* n_elem = nullptr;
+    std::vector<uint8_t> our_msg;
+
+    ~Spake2Session() {
+        Reset();
+    }
+
+    void Reset() {
+        if (n_elem) {
+            EC_POINT_free(n_elem);
+            n_elem = nullptr;
+        }
+        if (w) {
+            BN_clear_free(w);
+            w = nullptr;
+        }
+        if (priv) {
+            BN_clear_free(priv);
+            priv = nullptr;
+        }
+        if (bn_ctx) {
+            BN_CTX_free(bn_ctx);
+            bn_ctx = nullptr;
+        }
+        if (group) {
+            EC_GROUP_free(group);
+            group = nullptr;
+        }
+        our_msg.clear();
+    }
+};
+
 struct PairingCipherState {
     uint8_t key[16]{};
     uint64_t tx_seq = 0;
@@ -363,120 +400,148 @@ bool DeriveBlindElement(
     return EC_POINT_mul(group, out_point, scalar, nullptr, nullptr, bn_ctx) == 1;
 }
 
-bool ComputeSpake2Key(
-    const std::vector<uint8_t>& pw,
-    const std::vector<uint8_t>& peer_msg,
-    std::vector<uint8_t>* out_msg,
-    std::array<uint8_t, 32>* out_key) {
-    EC_GROUP* group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
-    if (!group) return false;
+bool InitSpake2Session(const std::vector<uint8_t>& pw, Spake2Session* session) {
+    if (!session) return false;
+    session->Reset();
 
-    BnCtxGuard bn_guard;
-    if (!bn_guard.ctx) {
-        EC_GROUP_free(group);
+    session->group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
+    session->bn_ctx = BN_CTX_new();
+    session->priv = BN_new();
+    session->w = BN_new();
+    if (!session->group || !session->bn_ctx || !session->priv || !session->w) {
+        session->Reset();
+        return false;
+    }
+    session->n_elem = EC_POINT_new(session->group);
+    if (!session->n_elem) {
+        session->Reset();
         return false;
     }
 
-    BN_CTX_start(bn_guard.ctx);
-    BIGNUM* order = BN_CTX_get(bn_guard.ctx);
-    BIGNUM* priv = BN_CTX_get(bn_guard.ctx);
-    BIGNUM* w = BN_CTX_get(bn_guard.ctx);
-    if (!order || !priv || !w || !EC_GROUP_get_order(group, order, bn_guard.ctx)) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+    BN_CTX_start(session->bn_ctx);
+    BIGNUM* order = BN_CTX_get(session->bn_ctx);
+    if (!order || !EC_GROUP_get_order(session->group, order, session->bn_ctx)) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
     uint8_t pw_hash[SHA256_DIGEST_LENGTH];
     SHA256(pw.data(), pw.size(), pw_hash);
-    BN_bin2bn(pw_hash, sizeof(pw_hash), w);
-    BN_mod(w, w, order, bn_guard.ctx);
+    BN_bin2bn(pw_hash, sizeof(pw_hash), session->w);
+    BN_mod(session->w, session->w, order, session->bn_ctx);
     OPENSSL_cleanse(pw_hash, sizeof(pw_hash));
 
-    if (!BN_rand_range(priv, order)) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+    if (!BN_rand_range(session->priv, order)) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
-    EcPointGuard m_elem(group);
-    EcPointGuard n_elem(group);
-    EcPointGuard share(group);
-    EcPointGuard peer_share(group);
-    EcPointGuard shared_secret(group);
-    if (!m_elem.point || !n_elem.point || !share.point || !peer_share.point || !shared_secret.point) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+    EcPointGuard m_elem(session->group);
+    EcPointGuard share(session->group);
+    EcPointGuard w_m(session->group);
+    if (!m_elem.point || !share.point || !w_m.point) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
-    if (!DeriveBlindElement(group, bn_guard.ctx, "adb-spake2-m", m_elem.point) ||
-        !DeriveBlindElement(group, bn_guard.ctx, "adb-spake2-n", n_elem.point)) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+    if (!DeriveBlindElement(session->group, session->bn_ctx, "adb-spake2-m", m_elem.point) ||
+        !DeriveBlindElement(session->group, session->bn_ctx, "adb-spake2-n", session->n_elem)) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
-    EcPointGuard w_m(group);
-    if (!w_m.point ||
-        !EC_POINT_mul(group, share.point, priv, nullptr, nullptr, bn_guard.ctx) ||
-        !EC_POINT_mul(group, w_m.point, nullptr, m_elem.point, w, bn_guard.ctx) ||
-        !EC_POINT_add(group, share.point, share.point, w_m.point, bn_guard.ctx)) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+    if (!EC_POINT_mul(session->group, share.point, session->priv, nullptr, nullptr, session->bn_ctx) ||
+        !EC_POINT_mul(session->group, w_m.point, nullptr, m_elem.point, session->w, session->bn_ctx) ||
+        !EC_POINT_add(session->group, share.point, share.point, w_m.point, session->bn_ctx)) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
     const size_t msg_len = EC_POINT_point2oct(
-        group, share.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, bn_guard.ctx);
+        session->group, share.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, session->bn_ctx);
     if (msg_len == 0) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
-    out_msg->resize(msg_len);
-    EC_POINT_point2oct(
-        group, share.point, POINT_CONVERSION_UNCOMPRESSED, out_msg->data(), msg_len, bn_guard.ctx);
-
-    if (peer_msg.empty() ||
-        !EC_POINT_oct2point(group, peer_share.point, peer_msg.data(), peer_msg.size(), bn_guard.ctx)) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+    session->our_msg.resize(msg_len);
+    if (EC_POINT_point2oct(
+            session->group,
+            share.point,
+            POINT_CONVERSION_UNCOMPRESSED,
+            session->our_msg.data(),
+            msg_len,
+            session->bn_ctx) == 0) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
-    EcPointGuard w_n(group);
-    if (!w_n.point ||
-        !EC_POINT_mul(group, w_n.point, nullptr, n_elem.point, w, bn_guard.ctx) ||
-        !EC_POINT_invert(group, w_n.point, bn_guard.ctx) ||
-        !EC_POINT_add(group, shared_secret.point, peer_share.point, w_n.point, bn_guard.ctx) ||
-        !EC_POINT_mul(group, shared_secret.point, nullptr, shared_secret.point, priv, bn_guard.ctx)) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+    BN_CTX_end(session->bn_ctx);
+    return true;
+}
+
+bool FinishSpake2Session(
+    Spake2Session* session,
+    const std::vector<uint8_t>& peer_msg,
+    std::array<uint8_t, 32>* out_key) {
+    if (!session || !session->group || !session->bn_ctx || !session->priv || !session->w ||
+        !session->n_elem || !out_key || peer_msg.empty()) {
+        return false;
+    }
+
+    BN_CTX_start(session->bn_ctx);
+    EcPointGuard peer_share(session->group);
+    EcPointGuard w_n(session->group);
+    EcPointGuard shared_secret(session->group);
+    if (!peer_share.point || !w_n.point || !shared_secret.point) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
+        return false;
+    }
+
+    if (!EC_POINT_oct2point(
+            session->group, peer_share.point, peer_msg.data(), peer_msg.size(), session->bn_ctx)) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
+        return false;
+    }
+
+    if (!EC_POINT_mul(session->group, w_n.point, nullptr, session->n_elem, session->w, session->bn_ctx) ||
+        !EC_POINT_invert(session->group, w_n.point, session->bn_ctx) ||
+        !EC_POINT_add(session->group, shared_secret.point, peer_share.point, w_n.point, session->bn_ctx) ||
+        !EC_POINT_mul(session->group, shared_secret.point, nullptr, shared_secret.point, session->priv, session->bn_ctx)) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
     const size_t secret_len = EC_POINT_point2oct(
-        group, shared_secret.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, bn_guard.ctx);
+        session->group, shared_secret.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, session->bn_ctx);
     std::vector<uint8_t> secret_bytes(secret_len);
     if (secret_len == 0 ||
         EC_POINT_point2oct(
-            group,
+            session->group,
             shared_secret.point,
             POINT_CONVERSION_UNCOMPRESSED,
             secret_bytes.data(),
             secret_len,
-            bn_guard.ctx) == 0) {
-        BN_CTX_end(bn_guard.ctx);
-        EC_GROUP_free(group);
+            session->bn_ctx) == 0) {
+        BN_CTX_end(session->bn_ctx);
+        session->Reset();
         return false;
     }
 
     SHA256(secret_bytes.data(), secret_bytes.size(), out_key->data());
     OPENSSL_cleanse(secret_bytes.data(), secret_bytes.size());
 
-    BN_CTX_end(bn_guard.ctx);
-    EC_GROUP_free(group);
+    BN_CTX_end(session->bn_ctx);
+    session->Reset();
     return true;
 }
 
@@ -545,14 +610,13 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     std::memcpy(pw.data() + sizeof(ekms), req.pin.data(), req.pin.size());
     OPENSSL_cleanse(ekms, sizeof(ekms));
 
-    std::vector<uint8_t> our_msg;
-    std::array<uint8_t, 32> dummy_key{};
-    if (!ComputeSpake2Key(pw, {}, &our_msg, &dummy_key)) {
+    Spake2Session spake;
+    if (!InitSpake2Session(pw, &spake)) {
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kSpake2GenFailed, "spake2_gen", "PAKE message generation failed");
     }
 
-    if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, our_msg)) {
+    if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, spake.our_msg)) {
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kSendSpake2Failed, "spake2_send", "Failed sending PAKE message");
     }
@@ -565,8 +629,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     }
 
     std::array<uint8_t, 32> key{};
-    std::vector<uint8_t> unused_msg;
-    if (!ComputeSpake2Key(pw, peer_msg, &unused_msg, &key)) {
+    if (!FinishSpake2Session(&spake, peer_msg, &key)) {
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(
             PairingErrorCode::kSpake2ProcessFailed,
