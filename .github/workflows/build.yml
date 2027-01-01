@@ -53,17 +53,6 @@ jobs:
           path: feature-privileged/src/main/cpp/third_party/boringssl
           key: ${{ runner.os }}-bssl-spake2-v3-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
 
-      - name: Verify BoringSSL SPAKE2 headers and symbols
-        shell: bash
-        run: |
-          set -euo pipefail
-          OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
-          test -f "$OUT_ROOT/include/openssl/spake2.h"
-          NM_BIN="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)"
-          for ABI in arm64-v8a armeabi-v7a; do
-            "$NM_BIN" -g --defined-only "$OUT_ROOT/$ABI/libcrypto.a" | grep -q "SPAKE2_CTX_new"
-          done
-
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -87,8 +76,22 @@ jobs:
               -DCMAKE_BUILD_TYPE=Release
             cmake --build "$BUILD_DIR" --target crypto ssl
             mkdir -p "$OUT_ROOT/$ABI"
-            find "$BUILD_DIR" -name "libcrypto.a" -exec cp {} "$OUT_ROOT/$ABI/" \;
-            find "$BUILD_DIR" -name "libssl.a" -exec cp {} "$OUT_ROOT/$ABI/" \;
+            find "$BUILD_DIR" -name "libcrypto.a" -exec cp -f {} "$OUT_ROOT/$ABI/" \;
+            find "$BUILD_DIR" -name "libssl.a" -exec cp -f {} "$OUT_ROOT/$ABI/" \;
+          done
+
+      - name: Verify BoringSSL SPAKE2 headers and symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
+          test -f "$OUT_ROOT/include/openssl/spake2.h"
+          NM_BIN="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -n 1)"
+          test -n "$NM_BIN"
+          for ABI in arm64-v8a armeabi-v7a; do
+            CRYPTO_A="$OUT_ROOT/$ABI/libcrypto.a"
+            test -f "$CRYPTO_A"
+            "$NM_BIN" -g --defined-only "$CRYPTO_A" | grep -q "SPAKE2_CTX_new"
           done
 
       - name: Decode signing keystore
