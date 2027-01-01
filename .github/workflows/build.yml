@@ -86,9 +86,17 @@ jobs:
           set -euo pipefail
           OUT_ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
 
+          echo "OUT_ROOT contents:"
+          ls -la "$OUT_ROOT" || true
+          ls -la "$OUT_ROOT/include/openssl" | head -n 40 || true
+
           for HDR in ssl.h crypto.h aead.h hkdf.h; do
-            test -f "$OUT_ROOT/include/openssl/$HDR"
+            if [ ! -f "$OUT_ROOT/include/openssl/$HDR" ]; then
+              echo "MISSING HEADER: $OUT_ROOT/include/openssl/$HDR"
+              exit 1
+            fi
           done
+
           if [ -f "$OUT_ROOT/include/openssl/spake2.h" ]; then
             echo "HAVE_SPAKE2_HEADER=1"
           else
@@ -101,7 +109,11 @@ jobs:
           for ABI in arm64-v8a armeabi-v7a; do
             CRYPTO_A="$OUT_ROOT/$ABI/libcrypto.a"
             SSL_A="$OUT_ROOT/$ABI/libssl.a"
-            test -f "$CRYPTO_A" && test -f "$SSL_A"
+            if [ ! -f "$CRYPTO_A" ] || [ ! -f "$SSL_A" ]; then
+              echo "MISSING ARCHIVE for $ABI:"
+              ls -la "$OUT_ROOT/$ABI" || true
+              exit 1
+            fi
             "$NM_BIN" -g --defined-only "$CRYPTO_A" | grep -q "EVP_AEAD_CTX_init"
             "$NM_BIN" -g --defined-only "$SSL_A" | grep -q "SSL_CTX_new"
           done
