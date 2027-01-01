@@ -2,6 +2,7 @@
 
 #include <android/log.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netdb.h>
 #include <openssl/aead.h>
 #include <openssl/bn.h>
@@ -35,12 +36,44 @@ constexpr uint8_t kPairingPacketVersion = 1;
 constexpr uint8_t kAlpnPairingProto[] = "\x0f""adb-tls-pairing";
 constexpr size_t kAeadNonceLen = 12;
 constexpr size_t kAeadTagLen = 16;
+constexpr uint32_t kMaxPairingPayloadBytes = 65536;
 
 constexpr uint8_t kMsgSpake2Msg = 0;
 constexpr uint8_t kMsgPeerInfo = 1;
 
 // AOSP PeerInfo.Type values
 constexpr uint64_t kPeerInfoTypeRsaPubKey = 0;
+
+uint32_t ToLe32(uint32_t v) {
+    uint8_t b[4]{
+        static_cast<uint8_t>(v & 0xFF),
+        static_cast<uint8_t>((v >> 8) & 0xFF),
+        static_cast<uint8_t>((v >> 16) & 0xFF),
+        static_cast<uint8_t>((v >> 24) & 0xFF),
+    };
+    uint32_t out = 0;
+    std::memcpy(&out, b, sizeof(out));
+    return out;
+}
+
+uint32_t FromLe32(const uint8_t* b) {
+    return static_cast<uint32_t>(b[0]) |
+           (static_cast<uint32_t>(b[1]) << 8) |
+           (static_cast<uint32_t>(b[2]) << 16) |
+           (static_cast<uint32_t>(b[3]) << 24);
+}
+
+void LogSslFailure(const char* op, SSL* ssl, int ret) {
+    const int ssl_err = SSL_get_error(ssl, ret);
+    const int saved_errno = errno;
+    const unsigned long crypto_err = ERR_get_error();
+    char err_buf[256]{};
+    if (crypto_err != 0) {
+        ERR_error_string_n(crypto_err, err_buf, sizeof(err_buf));
+    }
+    LOGE("%s failed: ret=%d ssl_err=%d errno=%d (%s) crypto=%s",
+         op, ret, ssl_err, saved_errno, std::strerror(saved_errno), err_buf);
+}
 
 struct ScopedFd {
     int fd = -1;
@@ -67,22 +100,11 @@ struct SslGuard {
     explicit SslGuard(SSL* s) : ssl(s) {}
     ~SslGuard() {
         if (ssl) {
-            SSL_shutdown(ssl);
             SSL_free(ssl);
         }
     }
     SslGuard(const SslGuard&) = delete;
     SslGuard& operator=(const SslGuard&) = delete;
-};
-
-struct BnCtxGuard {
-    BN_CTX* ctx = nullptr;
-    BnCtxGuard() : ctx(BN_CTX_new()) {}
-    ~BnCtxGuard() {
-        if (ctx) BN_CTX_free(ctx);
-    }
-    BnCtxGuard(const BnCtxGuard&) = delete;
-    BnCtxGuard& operator=(const BnCtxGuard&) = delete;
 };
 
 struct EcPointGuard {
@@ -182,7 +204,10 @@ bool WriteAll(SSL* ssl, const uint8_t* data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
         int n = SSL_write(ssl, data + sent, static_cast<int>(len - sent));
-        if (n <= 0) return false;
+        if (n <= 0) {
+            LogSslFailure("SSL_write", ssl, n);
+            return false;
+        }
         sent += static_cast<size_t>(n);
     }
     return true;
@@ -192,19 +217,26 @@ bool ReadExact(SSL* ssl, uint8_t* data, size_t len) {
     size_t got = 0;
     while (got < len) {
         int n = SSL_read(ssl, data + got, static_cast<int>(len - got));
-        if (n <= 0) return false;
+        if (n <= 0) {
+            LogSslFailure("SSL_read", ssl, n);
+            return false;
+        }
         got += static_cast<size_t>(n);
     }
     return true;
 }
 
 bool SendPairingPacket(SSL* ssl, uint8_t type, const std::vector<uint8_t>& payload) {
+    if (payload.size() > kMaxPairingPayloadBytes) {
+        LOGE("Pairing payload too large: %zu", payload.size());
+        return false;
+    }
     const uint32_t payload_len = static_cast<uint32_t>(payload.size());
     uint8_t hdr[6];
     hdr[0] = kPairingPacketVersion;
     hdr[1] = type;
-    uint32_t be_len = htonl(payload_len);
-    std::memcpy(hdr + 2, &be_len, sizeof(be_len));
+    const uint32_t le_len = ToLe32(payload_len);
+    std::memcpy(hdr + 2, &le_len, sizeof(le_len));
     if (!WriteAll(ssl, hdr, sizeof(hdr))) return false;
     if (!payload.empty() && !WriteAll(ssl, payload.data(), payload.size())) return false;
     return true;
@@ -213,12 +245,19 @@ bool SendPairingPacket(SSL* ssl, uint8_t type, const std::vector<uint8_t>& paylo
 bool RecvPairingPacket(SSL* ssl, uint8_t* out_type, std::vector<uint8_t>* out_payload) {
     uint8_t hdr[6];
     if (!ReadExact(ssl, hdr, sizeof(hdr))) return false;
-    if (hdr[0] != kPairingPacketVersion) return false;
+    LOGI("Recv header: ver=%u type=%u len_le=%u raw=%02x%02x%02x%02x%02x%02x",
+         hdr[0], hdr[1], FromLe32(hdr + 2),
+         hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5]);
+    if (hdr[0] != kPairingPacketVersion) {
+        LOGE("Unexpected pairing packet version: %u", hdr[0]);
+        return false;
+    }
     *out_type = hdr[1];
-    uint32_t be_len = 0;
-    std::memcpy(&be_len, hdr + 2, sizeof(be_len));
-    uint32_t payload_len = ntohl(be_len);
-    if (payload_len > (1024 * 1024)) return false;
+    const uint32_t payload_len = FromLe32(hdr + 2);
+    if (payload_len > kMaxPairingPayloadBytes) {
+        LOGE("Pairing packet payload too large: %u", payload_len);
+        return false;
+    }
     out_payload->resize(payload_len);
     if (payload_len > 0 && !ReadExact(ssl, out_payload->data(), payload_len)) return false;
     return true;
@@ -555,6 +594,9 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     if (req.pin.size() != 6) {
         return Fail(PairingErrorCode::kInvalidPin, "validate_pin", "Invalid PIN length");
     }
+    if (req.host.empty() || req.port == 0 || req.adb_pubkey.empty()) {
+        return Fail(PairingErrorCode::kInvalidArgs, "validate_args", "Missing host, port, or pubkey");
+    }
 
     ScopedFd fd(ConnectTcp(req.host, req.port));
     if (fd.fd < 0) {
@@ -570,7 +612,9 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
 
     SSL_CTX_set_min_proto_version(ctx_guard.ctx, TLS1_3_VERSION);
     SSL_CTX_set_verify(ctx_guard.ctx, SSL_VERIFY_NONE, nullptr);
-    SSL_CTX_set_alpn_protos(ctx_guard.ctx, kAlpnPairingProto, sizeof(kAlpnPairingProto) - 1);
+    if (SSL_CTX_set_alpn_protos(ctx_guard.ctx, kAlpnPairingProto, sizeof(kAlpnPairingProto) - 1) != 0) {
+        return Fail(PairingErrorCode::kSslCtxFailed, "ssl_alpn", "SSL_CTX_set_alpn_protos failed");
+    }
 
     SslGuard ssl_guard(SSL_new(ctx_guard.ctx));
     if (!ssl_guard.ssl) {
@@ -578,11 +622,12 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     }
     SSL_set_fd(ssl_guard.ssl, fd.fd);
 
-    if (SSL_connect(ssl_guard.ssl) <= 0) {
+    int connect_ret = SSL_connect(ssl_guard.ssl);
+    if (connect_ret <= 0) {
+        LogSslFailure("SSL_connect", ssl_guard.ssl, connect_ret);
         unsigned long err = ERR_get_error();
-        char buf[256];
-        ERR_error_string_n(err, buf, sizeof(buf));
-        LOGE("SSL_connect failed: %s", buf);
+        char buf[256]{};
+        if (err != 0) ERR_error_string_n(err, buf, sizeof(buf));
         return Fail(
             PairingErrorCode::kTlsHandshakeFailed,
             "tls_handshake",
@@ -615,6 +660,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kSpake2GenFailed, "spake2_gen", "PAKE message generation failed");
     }
+    LOGI("Sending SPAKE2 msg bytes=%zu", spake.our_msg.size());
 
     if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, spake.our_msg)) {
         OPENSSL_cleanse(pw.data(), pw.size());
@@ -685,4 +731,4 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     return PairingResult{static_cast<int32_t>(PairingErrorCode::kOk), "ok", "OK"};
 }
 
-} // namespace adb::pairing
+} // namespace adb::pairing[span_8](start_span)[span_8](end_span)[span_9](start_span)[span_9](end_span)
