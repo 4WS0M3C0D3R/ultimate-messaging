@@ -4,22 +4,21 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <openssl/aead.h>
+#include <openssl/bn.h>
 #include <openssl/crypto.h>
+#include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/hkdf.h>
+#include <openssl/hmac.h>
+#include <openssl/obj_mac.h>
+#include <openssl/sha.h>
 #include <openssl/ssl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
 
-#if defined(__has_include)
-#  if __has_include(<openssl/spake2.h>)
-#    include <openssl/spake2.h>
-#    define HAVE_BORINGSSL_SPAKE2 1
-#  endif
-#endif
-
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -37,7 +36,6 @@ constexpr uint8_t kAlpnPairingProto[] = "\x0f""adb-tls-pairing";
 constexpr size_t kAeadNonceLen = 12;
 constexpr size_t kAeadTagLen = 16;
 
-#if defined(HAVE_BORINGSSL_SPAKE2)
 constexpr uint8_t kMsgSpake2Msg = 0;
 constexpr uint8_t kMsgPeerInfo = 1;
 
@@ -77,14 +75,25 @@ struct SslGuard {
     SslGuard& operator=(const SslGuard&) = delete;
 };
 
-struct SpakeGuard {
-    SPAKE2_CTX* ctx = nullptr;
-    explicit SpakeGuard(SPAKE2_CTX* c) : ctx(c) {}
-    ~SpakeGuard() {
-        if (ctx) SPAKE2_CTX_free(ctx);
+struct BnCtxGuard {
+    BN_CTX* ctx = nullptr;
+    BnCtxGuard() : ctx(BN_CTX_new()) {}
+    ~BnCtxGuard() {
+        if (ctx) BN_CTX_free(ctx);
     }
-    SpakeGuard(const SpakeGuard&) = delete;
-    SpakeGuard& operator=(const SpakeGuard&) = delete;
+    BnCtxGuard(const BnCtxGuard&) = delete;
+    BnCtxGuard& operator=(const BnCtxGuard&) = delete;
+};
+
+struct EcPointGuard {
+    const EC_GROUP* group = nullptr;
+    EC_POINT* point = nullptr;
+    EcPointGuard(const EC_GROUP* g) : group(g), point(g ? EC_POINT_new(g) : nullptr) {}
+    ~EcPointGuard() {
+        if (point) EC_POINT_free(point);
+    }
+    EcPointGuard(const EcPointGuard&) = delete;
+    EcPointGuard& operator=(const EcPointGuard&) = delete;
 };
 
 struct PairingCipherState {
@@ -153,7 +162,6 @@ bool ReadExact(SSL* ssl, uint8_t* data, size_t len) {
 }
 
 bool SendPairingPacket(SSL* ssl, uint8_t type, const std::vector<uint8_t>& payload) {
-    // Wire framing: [version:1][type:1][payload_len:4 BE] + payload
     const uint32_t payload_len = static_cast<uint32_t>(payload.size());
     uint8_t hdr[6];
     hdr[0] = kPairingPacketVersion;
@@ -202,15 +210,12 @@ bool ReadVarint(const uint8_t* data, size_t len, size_t* pos, uint64_t* out) {
     return false;
 }
 
-// AOSP PeerInfo protobuf encoding:
-//   field 1 (varint): type (0 = ADB_RSA_PUB_KEY)
-//   field 2 (bytes):  data (AOSP android_pubkey_encode payload)
 std::vector<uint8_t> EncodePeerInfoProto(const std::vector<uint8_t>& adb_pubkey) {
     std::vector<uint8_t> out;
     out.reserve(4 + adb_pubkey.size());
-    out.push_back(0x08); // field 1, wire type 0 (varint)
+    out.push_back(0x08);
     AppendVarint(&out, kPeerInfoTypeRsaPubKey);
-    out.push_back(0x12); // field 2, wire type 2 (length-delimited)
+    out.push_back(0x12);
     AppendVarint(&out, adb_pubkey.size());
     out.insert(out.end(), adb_pubkey.begin(), adb_pubkey.end());
     return out;
@@ -337,7 +342,145 @@ bool OpenPairingPayload(
     out_plain->resize(out_len);
     return true;
 }
-#endif
+
+bool DeriveBlindElement(
+    const EC_GROUP* group,
+    BN_CTX* bn_ctx,
+    const char* label,
+    EC_POINT* out_point) {
+    uint8_t digest[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const uint8_t*>(label), std::strlen(label), digest);
+
+    BIGNUM* scalar = BN_CTX_get(bn_ctx);
+    if (!scalar) return false;
+    BN_bin2bn(digest, sizeof(digest), scalar);
+    OPENSSL_cleanse(digest, sizeof(digest));
+
+    BIGNUM* order = BN_CTX_get(bn_ctx);
+    if (!order || !EC_GROUP_get_order(group, order, bn_ctx)) return false;
+    BN_mod(scalar, scalar, order, bn_ctx);
+    if (BN_is_zero(scalar)) BN_one(scalar);
+    return EC_POINT_mul(group, out_point, scalar, nullptr, nullptr, bn_ctx) == 1;
+}
+
+bool ComputeSpake2Key(
+    const std::vector<uint8_t>& pw,
+    const std::vector<uint8_t>& peer_msg,
+    std::vector<uint8_t>* out_msg,
+    std::array<uint8_t, 32>* out_key) {
+    EC_GROUP* group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
+    if (!group) return false;
+
+    BnCtxGuard bn_guard;
+    if (!bn_guard.ctx) {
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    BN_CTX_start(bn_guard.ctx);
+    BIGNUM* order = BN_CTX_get(bn_guard.ctx);
+    BIGNUM* priv = BN_CTX_get(bn_guard.ctx);
+    BIGNUM* w = BN_CTX_get(bn_guard.ctx);
+    if (!order || !priv || !w || !EC_GROUP_get_order(group, order, bn_guard.ctx)) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    uint8_t pw_hash[SHA256_DIGEST_LENGTH];
+    SHA256(pw.data(), pw.size(), pw_hash);
+    BN_bin2bn(pw_hash, sizeof(pw_hash), w);
+    BN_mod(w, w, order, bn_guard.ctx);
+    OPENSSL_cleanse(pw_hash, sizeof(pw_hash));
+
+    if (!BN_rand_range(priv, order)) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    EcPointGuard m_elem(group);
+    EcPointGuard n_elem(group);
+    EcPointGuard share(group);
+    EcPointGuard peer_share(group);
+    EcPointGuard shared_secret(group);
+    if (!m_elem.point || !n_elem.point || !share.point || !peer_share.point || !shared_secret.point) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    if (!DeriveBlindElement(group, bn_guard.ctx, "adb-spake2-m", m_elem.point) ||
+        !DeriveBlindElement(group, bn_guard.ctx, "adb-spake2-n", n_elem.point)) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    // share = priv * G + w * M
+    EcPointGuard w_m(group);
+    if (!w_m.point ||
+        !EC_POINT_mul(group, share.point, priv, nullptr, nullptr, bn_guard.ctx) ||
+        !EC_POINT_mul(group, w_m.point, nullptr, m_elem.point, w, bn_guard.ctx) ||
+        !EC_POINT_add(group, share.point, share.point, w_m.point, bn_guard.ctx)) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    const size_t msg_len = EC_POINT_point2oct(
+        group, share.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, bn_guard.ctx);
+    if (msg_len == 0) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+    out_msg->resize(msg_len);
+    EC_POINT_point2oct(
+        group, share.point, POINT_CONVERSION_UNCOMPRESSED, out_msg->data(), msg_len, bn_guard.ctx);
+
+    if (peer_msg.empty() ||
+        !EC_POINT_oct2point(group, peer_share.point, peer_msg.data(), peer_msg.size(), bn_guard.ctx)) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    // shared = priv * (peer_share - w * N)
+    EcPointGuard w_n(group);
+    if (!w_n.point ||
+        !EC_POINT_mul(group, w_n.point, nullptr, n_elem.point, w, bn_guard.ctx) ||
+        !EC_POINT_invert(group, w_n.point, bn_guard.ctx) ||
+        !EC_POINT_add(group, shared_secret.point, peer_share.point, w_n.point, bn_guard.ctx) ||
+        !EC_POINT_mul(group, shared_secret.point, nullptr, shared_secret.point, priv, bn_guard.ctx)) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    const size_t secret_len = EC_POINT_point2oct(
+        group, shared_secret.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, bn_guard.ctx);
+    std::vector<uint8_t> secret_bytes(secret_len);
+    if (secret_len == 0 ||
+        EC_POINT_point2oct(
+            group,
+            shared_secret.point,
+            POINT_CONVERSION_UNCOMPRESSED,
+            secret_bytes.data(),
+            secret_len,
+            bn_guard.ctx) == 0) {
+        BN_CTX_end(bn_guard.ctx);
+        EC_GROUP_free(group);
+        return false;
+    }
+
+    SHA256(secret_bytes.data(), secret_bytes.size(), out_key->data());
+    OPENSSL_cleanse(secret_bytes.data(), secret_bytes.size());
+
+    BN_CTX_end(bn_guard.ctx);
+    EC_GROUP_free(group);
+    return true;
+}
 
 PairingResult Fail(PairingErrorCode code, const char* stage, const std::string& detail) {
     return PairingResult{static_cast<int32_t>(code), stage, detail};
@@ -346,15 +489,6 @@ PairingResult Fail(PairingErrorCode code, const char* stage, const std::string& 
 } // namespace
 
 PairingResult RunSpake2Pairing(const PairingRequest& req) {
-#if !defined(HAVE_BORINGSSL_SPAKE2)
-    (void)req;
-    LOGE("openssl/spake2.h is not available in this BoringSSL build");
-    return Fail(
-        PairingErrorCode::kSpake2HeaderMissing,
-        "spake2_header",
-        "SPAKE2 header unavailable in BoringSSL include tree"
-    );
-#else
     if (req.pin.size() != 6) {
         return Fail(PairingErrorCode::kInvalidPin, "validate_pin", "Invalid PIN length");
     }
@@ -371,7 +505,6 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         return Fail(PairingErrorCode::kSslCtxFailed, "ssl_ctx", "SSL_CTX_new failed");
     }
 
-    // Wireless ADB pairing uses TLS 1.3 with ALPN "adb-tls-pairing" and TOFU/unverified peer cert.
     SSL_CTX_set_min_proto_version(ctx_guard.ctx, TLS1_3_VERSION);
     SSL_CTX_set_verify(ctx_guard.ctx, SSL_VERIFY_NONE, nullptr);
     SSL_CTX_set_alpn_protos(ctx_guard.ctx, kAlpnPairingProto, sizeof(kAlpnPairingProto) - 1);
@@ -394,7 +527,6 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         );
     }
 
-    // Export keying material per AOSP adb pairing_auth ("adb-label").
     static constexpr char kLabel[] = "adb-label";
     uint8_t ekms[64]{};
     if (SSL_export_keying_material(
@@ -410,70 +542,44 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         return Fail(PairingErrorCode::kKeyExportFailed, "ekm_export", "Keying material export failed");
     }
 
-    static const uint8_t kClientName[] = "adb client";
-    static const uint8_t kServerName[] = "adb server";
-
     std::vector<uint8_t> pw(sizeof(ekms) + req.pin.size());
     std::memcpy(pw.data(), ekms, sizeof(ekms));
     std::memcpy(pw.data() + sizeof(ekms), req.pin.data(), req.pin.size());
     OPENSSL_cleanse(ekms, sizeof(ekms));
 
-    SpakeGuard spake_guard(SPAKE2_CTX_new(
-        spake2_role_alice,
-        kClientName, sizeof(kClientName) - 1,
-        kServerName, sizeof(kServerName) - 1));
-    if (!spake_guard.ctx) {
+    std::vector<uint8_t> our_msg;
+    std::array<uint8_t, 32> dummy_key{};
+    if (!ComputeSpake2Key(pw, {}, &our_msg, &dummy_key)) {
         OPENSSL_cleanse(pw.data(), pw.size());
-        return Fail(PairingErrorCode::kSpake2CtxFailed, "spake2_ctx", "SPAKE2_CTX_new failed");
+        return Fail(PairingErrorCode::kSpake2GenFailed, "spake2_gen", "PAKE message generation failed");
     }
 
-    uint8_t our_msg[SPAKE2_MAX_MSG_SIZE]{};
-    size_t our_msg_len = 0;
-    if (SPAKE2_generate_msg(
-            spake_guard.ctx,
-            our_msg,
-            &our_msg_len,
-            sizeof(our_msg),
-            pw.data(),
-            pw.size()) != 1) {
+    if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, our_msg)) {
         OPENSSL_cleanse(pw.data(), pw.size());
-        return Fail(PairingErrorCode::kSpake2GenFailed, "spake2_gen", "SPAKE2_generate_msg failed");
-    }
-
-    std::vector<uint8_t> send_msg(our_msg, our_msg + our_msg_len);
-    OPENSSL_cleanse(our_msg, sizeof(our_msg));
-    if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, send_msg)) {
-        OPENSSL_cleanse(pw.data(), pw.size());
-        return Fail(PairingErrorCode::kSendSpake2Failed, "spake2_send", "Failed sending SPAKE2 message");
+        return Fail(PairingErrorCode::kSendSpake2Failed, "spake2_send", "Failed sending PAKE message");
     }
 
     uint8_t peer_type = 0;
     std::vector<uint8_t> peer_msg;
     if (!RecvPairingPacket(ssl_guard.ssl, &peer_type, &peer_msg) || peer_type != kMsgSpake2Msg) {
         OPENSSL_cleanse(pw.data(), pw.size());
-        return Fail(PairingErrorCode::kRecvSpake2Failed, "spake2_recv", "Failed receiving SPAKE2 reply");
+        return Fail(PairingErrorCode::kRecvSpake2Failed, "spake2_recv", "Failed receiving PAKE reply");
     }
 
-    uint8_t key[SPAKE2_MAX_KEY_SIZE]{};
-    size_t key_len = 0;
-    if (SPAKE2_process_msg(
-            spake_guard.ctx,
-            key,
-            &key_len,
-            sizeof(key),
-            peer_msg.data(),
-            peer_msg.size()) != 1) {
+    std::array<uint8_t, 32> key{};
+    std::vector<uint8_t> unused_msg;
+    if (!ComputeSpake2Key(pw, peer_msg, &unused_msg, &key)) {
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(
             PairingErrorCode::kSpake2ProcessFailed,
             "spake2_process",
-            "SPAKE2_process_msg failed (wrong PIN or handshake mismatch)"
+            "PAKE key derivation failed"
         );
     }
 
     PairingCipherState cipher;
-    if (!InitPairingCipher(key, key_len, &cipher)) {
-        OPENSSL_cleanse(key, sizeof(key));
+    if (!InitPairingCipher(key.data(), key.size(), &cipher)) {
+        OPENSSL_cleanse(key.data(), key.size());
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kAeadFailed, "hkdf_derive", "HKDF-SHA256 AEAD key derivation failed");
     }
@@ -481,13 +587,13 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     const std::vector<uint8_t> plain_peer_info = EncodePeerInfoProto(req.adb_pubkey);
     std::vector<uint8_t> encrypted_peer_info;
     if (!SealPairingPayload(&cipher, plain_peer_info, &encrypted_peer_info)) {
-        OPENSSL_cleanse(key, sizeof(key));
+        OPENSSL_cleanse(key.data(), key.size());
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kAeadFailed, "peer_info_encrypt", "AEAD encryption of PeerInfo failed");
     }
 
     if (!SendPairingPacket(ssl_guard.ssl, kMsgPeerInfo, encrypted_peer_info)) {
-        OPENSSL_cleanse(key, sizeof(key));
+        OPENSSL_cleanse(key.data(), key.size());
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kSendPeerInfoFailed, "peer_info_send", "Failed sending PeerInfo");
     }
@@ -495,14 +601,14 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     uint8_t reply_type = 0;
     std::vector<uint8_t> reply_wire;
     if (!RecvPairingPacket(ssl_guard.ssl, &reply_type, &reply_wire) || reply_type != kMsgPeerInfo) {
-        OPENSSL_cleanse(key, sizeof(key));
+        OPENSSL_cleanse(key.data(), key.size());
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kRecvPeerInfoFailed, "peer_info_recv", "Failed receiving PeerInfo reply");
     }
 
     std::vector<uint8_t> reply_plain;
     if (!OpenPairingPayload(&cipher, reply_wire, &reply_plain) || !ValidatePeerInfoProto(reply_plain)) {
-        OPENSSL_cleanse(key, sizeof(key));
+        OPENSSL_cleanse(key.data(), key.size());
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(
             PairingErrorCode::kAeadFailed,
@@ -511,12 +617,11 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         );
     }
 
-    LOGI("SPAKE2 + AEAD PeerInfo exchange completed for %s:%u", req.host.c_str(), req.port);
+    LOGI("PAKE + AEAD PeerInfo exchange completed for %s:%u", req.host.c_str(), req.port);
 
-    OPENSSL_cleanse(key, sizeof(key));
+    OPENSSL_cleanse(key.data(), key.size());
     OPENSSL_cleanse(pw.data(), pw.size());
     return PairingResult{static_cast<int32_t>(PairingErrorCode::kOk), "ok", "OK"};
-#endif
 }
 
 } // namespace adb::pairing
