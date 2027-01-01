@@ -46,23 +46,23 @@ constexpr uint8_t kMsgSpake2Msg = 0;
 constexpr uint8_t kMsgPeerInfo = 1;
 constexpr uint64_t kPeerInfoTypeRsaPubKey = 0;
 
-uint32_t ToLe32(uint32_t v) {
+uint32_t ToBe32(uint32_t v) {
     uint8_t b[4]{
-        static_cast<uint8_t>(v & 0xFF),
-        static_cast<uint8_t>((v >> 8) & 0xFF),
-        static_cast<uint8_t>((v >> 16) & 0xFF),
         static_cast<uint8_t>((v >> 24) & 0xFF),
+        static_cast<uint8_t>((v >> 16) & 0xFF),
+        static_cast<uint8_t>((v >> 8) & 0xFF),
+        static_cast<uint8_t>(v & 0xFF),
     };
     uint32_t out = 0;
     std::memcpy(&out, b, sizeof(out));
     return out;
 }
 
-uint32_t FromLe32(const uint8_t* b) {
-    return static_cast<uint32_t>(b[0]) |
-           (static_cast<uint32_t>(b[1]) << 8) |
-           (static_cast<uint32_t>(b[2]) << 16) |
-           (static_cast<uint32_t>(b[3]) << 24);
+uint32_t FromBe32(const uint8_t* b) {
+    return (static_cast<uint32_t>(b[0]) << 24) |
+           (static_cast<uint32_t>(b[1]) << 16) |
+           (static_cast<uint32_t>(b[2]) << 8) |
+           static_cast<uint32_t>(b[3]);
 }
 
 std::string HexPreview(const uint8_t* data, size_t len, size_t max_bytes = 32) {
@@ -271,8 +271,8 @@ bool SendPairingPacket(
     uint8_t hdr[6];
     hdr[0] = kPairingPacketVersion;
     hdr[1] = type;
-    const uint32_t le_len = ToLe32(payload_len);
-    std::memcpy(hdr + 2, &le_len, sizeof(le_len));
+    const uint32_t be_len = ToBe32(payload_len);
+    std::memcpy(hdr + 2, &be_len, sizeof(be_len));
 
     LOGI("TX packet: ver=%u type=%u len=%u hdr=%s payload=%s",
          hdr[0], hdr[1], payload_len,
@@ -292,8 +292,8 @@ bool RecvPairingPacket(
     uint8_t hdr[6];
     if (!ReadExact(ssl, hdr, sizeof(hdr), out_err)) return false;
 
-    const uint32_t payload_len = FromLe32(hdr + 2);
-    LOGI("RX header: ver=%u type=%u len_le=%u raw=%s",
+    const uint32_t payload_len = FromBe32(hdr + 2);
+    LOGI("RX header: ver=%u type=%u len_be=%u raw=%s",
          hdr[0], hdr[1], payload_len, HexPreview(hdr, sizeof(hdr), 6).c_str());
 
     if (hdr[0] != kPairingPacketVersion) {
