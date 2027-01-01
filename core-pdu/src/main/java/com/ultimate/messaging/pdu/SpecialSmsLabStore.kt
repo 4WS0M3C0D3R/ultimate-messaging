@@ -23,17 +23,23 @@ object SpecialSmsLabStore {
     private val _records = MutableStateFlow<List<SpecialSmsLabRecord>>(emptyList())
     val records: StateFlow<List<SpecialSmsLabRecord>> = _records.asStateFlow()
 
+    internal fun restore(items: List<SpecialSmsLabRecord>) {
+        _records.value = items.take(MAX_RECORDS)
+    }
+
     fun upsert(record: SpecialSmsLabRecord) {
         _records.update { current ->
             val withoutDup = current.filterNot { it.id == record.id }
-            (listOf(record) + withoutDup).take(MAX_RECORDS)
+            val next = (listOf(record) + withoutDup).take(MAX_RECORDS)
+            DeliveryLabPersistence.saveSpecialRecords(next)
+            next
         }
     }
 
     fun updateCallbackStatus(requestId: Long, status: String, deliveryPduHex: String? = null) {
         if (requestId <= 0L) return
         _records.update { list ->
-            list.map { rec ->
+            val next = list.map { rec ->
                 if (rec.id == requestId) {
                     rec.copy(
                         callbackStatus = status,
@@ -43,10 +49,13 @@ object SpecialSmsLabStore {
                     rec
                 }
             }
+            DeliveryLabPersistence.saveSpecialRecords(next)
+            next
         }
     }
 
     fun clear() {
         _records.value = emptyList()
+        DeliveryLabPersistence.saveSpecialRecords(emptyList())
     }
 }

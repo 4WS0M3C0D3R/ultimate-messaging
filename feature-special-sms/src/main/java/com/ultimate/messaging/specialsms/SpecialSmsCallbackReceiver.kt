@@ -20,6 +20,7 @@ import com.ultimate.messaging.pdu.SpecialSmsLabStore
 class SpecialSmsCallbackReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        com.ultimate.messaging.pdu.DeliveryLabPersistence.ensureContext(context.applicationContext)
         val reqId = intent.getLongExtra(SpecialSmsDispatcher.EXTRA_REQUEST_ID, -1L)
         val dest = intent.getStringExtra(SpecialSmsDispatcher.EXTRA_DESTINATION).orEmpty()
         val typeLabel = intent.getStringExtra(SpecialSmsDispatcher.EXTRA_TYPE_LABEL).orEmpty()

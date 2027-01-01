@@ -149,7 +149,9 @@ private sealed interface UnifiedLabItem {
         override val id = event.id
         override val protocol = LabFeedProtocol.MMS
         override val timestampMs = event.timestampMs
-        override val isDecoded = event.rawHex.isNotBlank() || event.contentLocation.isNotBlank()
+        override val isDecoded = event.rawHex.isNotBlank() ||
+            event.contentLocation.isNotBlank() ||
+            event.messageType.isNotBlank()
     }
 
     data class Cell(val log: BroadcastEventLog, val index: Int) : UnifiedLabItem {

@@ -16,11 +16,13 @@ object DeliveryLabPersistence {
     private const val SR_FILE = "status_reports.json"
     private const val SMS_FILE = "sms_delivers.json"
     private const val MMS_FILE = "mms_events.json"
+    private const val SPECIAL_FILE = "special_sms_records.json"
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val srMutex = Mutex()
     private val smsMutex = Mutex()
     private val mmsMutex = Mutex()
+    private val specialMutex = Mutex()
     private var appContext: Context? = null
 
     fun init(context: Context) {
@@ -102,6 +104,31 @@ object DeliveryLabPersistence {
         }
     }
 
+    fun saveSpecialRecords(list: List<SpecialSmsLabRecord>) {
+        val snapshot = list.toList()
+        ioScope.launch {
+            specialMutex.withLock {
+                val file = file(SPECIAL_FILE) ?: return@withLock
+                val arr = JSONArray()
+                snapshot.forEach { s ->
+                    arr.put(JSONObject().apply {
+                        put("id", s.id)
+                        put("timestampMs", s.timestampMs)
+                        put("typeLabel", s.typeLabel)
+                        put("destination", s.destination)
+                        put("summary", s.summary)
+                        put("pduPreviewHex", s.pduPreviewHex)
+                        put("payloadHex", s.payloadHex)
+                        put("warnings", JSONArray(s.warnings))
+                        put("callbackStatus", s.callbackStatus)
+                        put("deliveryPduHex", s.deliveryPduHex ?: JSONObject.NULL)
+                    })
+                }
+                writeAtomic(file, arr.toString())
+            }
+        }
+    }
+
     private fun loadAll(ctx: Context) {
         runCatching {
             val srFile = File(File(ctx.filesDir, DIR_NAME), SR_FILE)
@@ -171,6 +198,38 @@ object DeliveryLabPersistence {
                     }
                 }
                 IncomingCaptureStore.restoreMmsEvents(parsed)
+            }
+        }
+        runCatching {
+            val specFile = File(File(ctx.filesDir, DIR_NAME), SPECIAL_FILE)
+            if (specFile.exists()) {
+                val arr = JSONArray(specFile.readText())
+                val parsed = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val warnArr = o.optJSONArray("warnings")
+                        val warnings = if (warnArr != null) {
+                            List(warnArr.length()) { idx -> warnArr.optString(idx) }
+                        } else {
+                            emptyList()
+                        }
+                        add(
+                            SpecialSmsLabRecord(
+                                id = o.getLong("id"),
+                                timestampMs = o.optLong("timestampMs"),
+                                typeLabel = o.optString("typeLabel"),
+                                destination = o.optString("destination"),
+                                summary = o.optString("summary"),
+                                pduPreviewHex = o.optString("pduPreviewHex"),
+                                payloadHex = o.optString("payloadHex"),
+                                warnings = warnings,
+                                callbackStatus = o.optString("callbackStatus", "PENDING"),
+                                deliveryPduHex = if (o.isNull("deliveryPduHex")) null else o.optString("deliveryPduHex")
+                            )
+                        )
+                    }
+                }
+                SpecialSmsLabStore.restore(parsed)
             }
         }
     }

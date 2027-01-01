@@ -13,6 +13,8 @@ class MmsDeliverReceiver : BroadcastReceiver() {
         if (action != null && action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION) return
 
         val data = intent.getByteArrayExtra("data")
+            ?: intent.getByteArrayExtra("pdu")
+            ?: intent.getByteArrayExtra("android.telephony.extra.PDU")
         val subId = intent.getIntExtra(
             "subscription",
             intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", -1)
@@ -20,7 +22,13 @@ class MmsDeliverReceiver : BroadcastReceiver() {
         val rawHex = data?.joinToString("") { "%02X".format(it) }.orEmpty()
         Log.i("ULTIMATE_MMS", "WAP_PUSH action=$action bytes=${data?.size ?: 0} subId=$subId")
 
-        val parsed = parseWapPushMms(data)
+        val parsed = parseWapPushMms(data).let { meta ->
+            if ((data == null || data.isEmpty()) && meta.messageType == "m-notification-ind") {
+                meta.copy(messageType = "wap-push-0b-empty")
+            } else {
+                meta
+            }
+        }
         IncomingCaptureStore.recordMmsEvent(
             messageType = parsed.messageType,
             transactionId = parsed.transactionId,

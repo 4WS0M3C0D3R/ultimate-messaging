@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
     internal val tabRequestState = mutableStateOf(false)
     internal val selectedTabState = mutableIntStateOf(0)
     internal val labSubTabState = mutableIntStateOf(0)
-    private var specialSmsReceiver: SpecialSmsCallbackReceiver? = null
+    //private var specialSmsReceiver: SpecialSmsCallbackReceiver? = null
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -332,14 +332,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onStart() {
+    /*override fun onStart() {
         super.onStart()
         if (specialSmsReceiver == null) {
             specialSmsReceiver = SpecialSmsCallbackReceiver.register(this)
         }
-    }
+    }*/
 
-    override fun onStop() {
+    /*override fun onStop() {
         specialSmsReceiver?.let { receiver ->
             try {
                 unregisterReceiver(receiver)
@@ -348,7 +348,7 @@ class MainActivity : AppCompatActivity() {
         }
         specialSmsReceiver = null
         super.onStop()
-    }
+    }*/
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("selected_tab", selectedTabState.intValue)

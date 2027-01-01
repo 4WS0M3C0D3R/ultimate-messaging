@@ -12,6 +12,7 @@ enum class PrivilegeMode {
 
 enum class ShellTransport {
     AUTO,
+    DAEMON_2000,
     ROOT_SU,
     WIRELESS_ADB
 }
