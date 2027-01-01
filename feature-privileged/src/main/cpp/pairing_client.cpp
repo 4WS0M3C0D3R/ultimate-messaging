@@ -14,11 +14,13 @@
 #include <openssl/hmac.h>
 #include <openssl/obj_mac.h>
 #include <openssl/sha.h>
+#include <openssl/bio.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
+#include <openssl/x509.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -674,6 +676,35 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     if (SSL_CTX_set_alpn_protos(ctx_guard.ctx, kAlpnPairingProto, sizeof(kAlpnPairingProto) - 1) != 0) {
         return Fail(PairingErrorCode::kSslCtxFailed, "ssl_alpn", "SSL_CTX_set_alpn_protos failed");
     }
+
+    if (req.client_cert_pem.empty() || req.client_key_pem.empty()) {
+        return Fail(PairingErrorCode::kSslCtxFailed, "ssl_client_cert", "Missing client cert or private key");
+    }
+
+    BIO* cert_bio = BIO_new_mem_buf(req.client_cert_pem.data(), static_cast<int>(req.client_cert_pem.size()));
+    X509* client_cert = cert_bio ? PEM_read_bio_X509(cert_bio, nullptr, nullptr, nullptr) : nullptr;
+    if (!client_cert || SSL_CTX_use_certificate(ctx_guard.ctx, client_cert) != 1) {
+        if (client_cert) X509_free(client_cert);
+        if (cert_bio) BIO_free(cert_bio);
+        return Fail(PairingErrorCode::kSslCtxFailed, "ssl_use_cert", "SSL_CTX_use_certificate failed");
+    }
+    X509_free(client_cert);
+    BIO_free(cert_bio);
+
+    BIO* key_bio = BIO_new_mem_buf(req.client_key_pem.data(), static_cast<int>(req.client_key_pem.size()));
+    EVP_PKEY* client_key = key_bio ? PEM_read_bio_PrivateKey(key_bio, nullptr, nullptr, nullptr) : nullptr;
+    if (!client_key || SSL_CTX_use_PrivateKey(ctx_guard.ctx, client_key) != 1) {
+        if (client_key) EVP_PKEY_free(client_key);
+        if (key_bio) BIO_free(key_bio);
+        return Fail(PairingErrorCode::kSslCtxFailed, "ssl_use_key", "SSL_CTX_use_PrivateKey failed");
+    }
+    if (SSL_CTX_check_private_key(ctx_guard.ctx) != 1) {
+        EVP_PKEY_free(client_key);
+        BIO_free(key_bio);
+        return Fail(PairingErrorCode::kSslCtxFailed, "ssl_check_key", "Client cert/key mismatch");
+    }
+    EVP_PKEY_free(client_key);
+    BIO_free(key_bio);
 
     SslGuard ssl_guard(SSL_new(ctx_guard.ctx));
     if (!ssl_guard.ssl) {

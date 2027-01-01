@@ -3,6 +3,12 @@ package com.ultimate.messaging.privileged
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetSocketAddress
+import java.net.Socket
 
 enum class PrivilegeMode {
     NONE,
@@ -77,14 +83,14 @@ object PrivilegedBridge {
         command: String,
         transport: ShellTransport = ShellTransport.AUTO
     ): Result<ShellExecResult> = when (transport) {
-        ShellTransport.DAEMON_2000 -> runDaemon2000Shell(context, command)
+      ShellTransport.DAEMON_2000 -> runDaemon2000Shell(command)
             .map { ShellExecResult(it, "d2000>", ShellTransport.DAEMON_2000) }
-        ShellTransport.ROOT_SU -> runRootShell(command)
+      ShellTransport.ROOT_SU -> runRootShell(command)
             .map { ShellExecResult(it, "root#", ShellTransport.ROOT_SU) }
         ShellTransport.WIRELESS_ADB -> WirelessAdbClient.execShell(context, command)
             .map { ShellExecResult(it, "adb>", ShellTransport.WIRELESS_ADB) }
         ShellTransport.AUTO -> {
-            val daemonResult = runDaemon2000Shell(context, command)
+            val daemonResult = runDaemon2000Shell(command)
             if (daemonResult.isSuccess) {
                 Result.success(ShellExecResult(daemonResult.getOrThrow(), "d2000>", ShellTransport.DAEMON_2000))
             } else {
@@ -105,12 +111,50 @@ object PrivilegedBridge {
         transport: ShellTransport = ShellTransport.AUTO
     ): Result<String> = runShellSession(context, command, transport).map { it.output }
 
-    private suspend fun runDaemon2000Shell(context: Context, command: String): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                error("DAEMON_2000 transport is not implemented yet")
+    private suspend fun runDaemon2000Shell(
+        command: String,
+        port: Int = 2000,
+        timeoutMs: Int = 8_000
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(command.isNotBlank()) { "Command is blank" }
+            Socket().use { socket ->
+                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress("127.0.0.1", port), 2_000)
+
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+
+                // Optional: send auth token/header if your daemon expects one
+                writer.write("EXEC ")
+                writer.write(command.replace("\r", " ").replace("\n", " "))
+                writer.newLine()
+                writer.flush()
+
+                val sb = StringBuilder()
+                var exitCode: Int? = null
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.startsWith("__EXIT__:")) {
+                        exitCode = line.removePrefix("__EXIT__:").trim().toIntOrNull()
+                        break
+                    }
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(line)
+                }
+
+                val output = sb.toString()
+                if (exitCode != null && exitCode != 0) {
+                    error(output.ifBlank { "daemon_2000 exited with code $exitCode" })
+                }
+                output
+            }
+        }.also { result ->
+            result.onFailure { err ->
+                AdbDiagLog.log("DAEMON_2000_ERR", "port=$port cmd=$command", err)
             }
         }
+    }
 
     suspend fun runRootShell(command: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {

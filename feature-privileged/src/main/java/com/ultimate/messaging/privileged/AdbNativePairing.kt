@@ -57,4 +57,42 @@ object AdbNativePairing {
             detail = outMeta[1].orEmpty().ifBlank { "none" }
         )
     }
+    external fun nativePairWithCertDetailed(
+        host: String,
+        port: Int,
+        pin: String,
+        adbPubkey: ByteArray,
+        clientCertPem: String,
+        clientKeyPem: String,
+        outStageAndDetail: Array<String?>
+    ): Int
+
+    fun pairWithCertDetailed(
+        host: String,
+        port: Int,
+        pin: String,
+        adbPubkey: ByteArray,
+        clientCertPem: String,
+        clientKeyPem: String
+    ): NativePairOutcome {
+        val outMeta = arrayOfNulls<String>(2)
+        val code = try {
+            nativePairWithCertDetailed(
+                host = host,
+                port = port,
+                pin = pin,
+                adbPubkey = adbPubkey,
+                clientCertPem = clientCertPem,
+                clientKeyPem = clientKeyPem,
+                outStageAndDetail = outMeta
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            return pairWithDetails(host, port, pin, adbPubkey)
+        }
+        return NativePairOutcome(
+            code = code,
+            stage = outMeta[0].orEmpty().ifBlank { "unknown" },
+            detail = outMeta[1].orEmpty().ifBlank { "none" }
+        )
+    }
 }

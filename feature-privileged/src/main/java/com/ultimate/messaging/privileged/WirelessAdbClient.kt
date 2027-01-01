@@ -24,6 +24,10 @@ import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -110,6 +114,11 @@ object WirelessAdbClient {
                 ks.deleteEntry(KEYSTORE_ALIAS)
             }
         }
+        runCatching {
+            val dir = java.io.File(context.filesDir, "adb_pairing_tls")
+            dir.listFiles()?.forEach { it.delete() }
+            dir.delete()
+        }
         updateConfig(context) { it.copy(paired = false) }
     }
 
@@ -136,6 +145,86 @@ object WirelessAdbClient {
         val kp: KeyPair = kpg.generateKeyPair()
         val cert = ks.getCertificate(KEYSTORE_ALIAS) as X509Certificate
         return kp.private to cert
+    }
+
+    private fun getOrCreatePairingPem(context: Context): Pair<String, String> {
+        val dir = java.io.File(context.filesDir, "adb_pairing_tls").apply { mkdirs() }
+        val certFile = java.io.File(dir, "client_cert.pem")
+        val keyFile = java.io.File(dir, "client_key.pem")
+        if (certFile.exists() && keyFile.exists()) {
+            val certPem = certFile.readText(Charsets.UTF_8)
+            val keyPem = keyFile.readText(Charsets.UTF_8)
+            if (certPem.contains("BEGIN CERTIFICATE") && keyPem.contains("BEGIN PRIVATE KEY")) {
+                return certPem to keyPem
+            }
+        }
+
+        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
+        val kp = kpg.generateKeyPair()
+        val keyPem = toPem("PRIVATE KEY", kp.private.encoded)
+        val certDer = buildSelfSignedX509V1Der(kp, "ultimate-adb-tls")
+        val certPem = toPem("CERTIFICATE", certDer)
+
+        keyFile.writeText(keyPem, Charsets.UTF_8)
+        certFile.writeText(certPem, Charsets.UTF_8)
+        runCatching {
+            keyFile.setReadable(false, false)
+            keyFile.setReadable(true, true)
+        }
+        return certPem to keyPem
+    }
+
+    private fun toPem(label: String, der: ByteArray): String {
+        val b64 = Base64.encodeToString(der, Base64.NO_WRAP).chunked(64).joinToString("\n")
+        return "-----BEGIN $label-----\n$b64\n-----END $label-----\n"
+    }
+
+    private fun buildSelfSignedX509V1Der(kp: KeyPair, commonName: String): ByteArray {
+        fun derLen(len: Int): ByteArray = when {
+            len < 0x80 -> byteArrayOf(len.toByte())
+            len < 0x100 -> byteArrayOf(0x81.toByte(), len.toByte())
+            len < 0x10000 -> byteArrayOf(0x82.toByte(), (len ushr 8).toByte(), len.toByte())
+            else -> byteArrayOf(0x83.toByte(), (len ushr 16).toByte(), (len ushr 8).toByte(), len.toByte())
+        }
+        fun derTlv(tag: Int, body: ByteArray): ByteArray =
+            byteArrayOf(tag.toByte()) + derLen(body.size) + body
+        fun derSeq(vararg items: ByteArray): ByteArray =
+            derTlv(0x30, items.fold(ByteArray(0)) { acc, b -> acc + b })
+        fun derBitString(bytes: ByteArray, unusedBits: Int = 0): ByteArray =
+            derTlv(0x03, byteArrayOf(unusedBits.toByte()) + bytes)
+
+        val oidSha256WithRsa = byteArrayOf(
+            0x06, 0x09, 0x2A, 0x86.toByte(), 0x48, 0x86.toByte(),
+            0xF7.toByte(), 0x0D, 0x01, 0x01, 0x0B
+        )
+        val algId = derSeq(oidSha256WithRsa, byteArrayOf(0x05, 0x00))
+
+        val serialBytes = BigInteger(64, SecureRandom()).abs().let {
+            if (it == BigInteger.ZERO) BigInteger.ONE else it
+        }.toByteArray()
+        val serial = derTlv(0x02, serialBytes)
+
+        val oidCommonName = byteArrayOf(0x06, 0x03, 0x55, 0x04, 0x03)
+        val cnVal = commonName.toByteArray(Charsets.UTF_8)
+        val name = derSeq(derSeq(derSeq(oidCommonName, derTlv(0x0C, cnVal))))
+
+        val nowMs = System.currentTimeMillis()
+        val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val notBefore = fmt.format(Date(nowMs - 86_400_000L)).toByteArray(Charsets.US_ASCII)
+        val notAfter = fmt.format(Date(nowMs + 3650L * 86_400_000L)).toByteArray(Charsets.US_ASCII)
+        val validity = derSeq(derTlv(0x17, notBefore), derTlv(0x17, notAfter))
+
+        val versionV1 = derTlv(0xA0, derTlv(0x02, byteArrayOf(0x00)))
+        val tbsCert = derSeq(versionV1, serial, algId, name, validity, name, kp.public.encoded)
+
+        val sig = Signature.getInstance("SHA256withRSA").apply {
+            initSign(kp.private)
+            update(tbsCert)
+        }.sign()
+
+        return derSeq(tbsCert, algId, derBitString(sig))
     }
 
     private fun encodeAdbPublicKey(cert: X509Certificate, identity: String): ByteArray {
@@ -230,11 +319,14 @@ object WirelessAdbClient {
             val adbPubKey = encodeAdbPublicKey(cert, "ultimate@device")
             AdbDiagLog.log("NATIVE_PAIR", "host=$cleanHost pairPort=$pairingPort")
 
-            val outcome = AdbNativePairing.pairWithDetails(
+            val (certPem, keyPem) = getOrCreatePairingPem(context)
+            val outcome = AdbNativePairing.pairWithCertDetailed(
                 host = cleanHost,
                 port = pairingPort,
                 pin = code,
-                adbPubkey = adbPubKey
+                adbPubkey = adbPubKey,
+                clientCertPem = certPem,
+                clientKeyPem = keyPem
             )
             AdbDiagLog.log(
                 "NATIVE_DETAIL",

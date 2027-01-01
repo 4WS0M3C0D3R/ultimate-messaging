@@ -43,12 +43,23 @@ void WriteStageAndDetail(
     }
 }
 
+std::string JStringToStdString(JNIEnv* env, jstring s) {
+    if (env == nullptr || s == nullptr) return {};
+    const char* chars = env->GetStringUTFChars(s, nullptr);
+    if (chars == nullptr) return {};
+    std::string out(chars);
+    env->ReleaseStringUTFChars(s, chars);
+    return out;
+}
+
 adb::pairing::PairingResult RunPairingJni(
         JNIEnv* env,
         jstring host,
         jint port,
         jstring pin,
-        jbyteArray adbPubkey) {
+        jbyteArray adbPubkey,
+        jstring clientCertPem = nullptr,
+        jstring clientKeyPem = nullptr) {
     if (env == nullptr) {
         return adb::pairing::PairingResult{
             static_cast<int32_t>(adb::pairing::PairingErrorCode::kInvalidArgs),
@@ -71,6 +82,8 @@ adb::pairing::PairingResult RunPairingJni(
     req.host = hostChars ? hostChars : "";
     req.port = static_cast<uint16_t>(port);
     req.pin = pinChars ? pinChars : "";
+    req.client_cert_pem = JStringToStdString(env, clientCertPem);
+    req.client_key_pem = JStringToStdString(env, clientKeyPem);
 
     const jsize pubkeyLen = env->GetArrayLength(adbPubkey);
     if (pubkeyLen > 0) {
@@ -142,6 +155,27 @@ Java_com_ultimate_messaging_privileged_AdbNativePairing_nativePairDetailed(
         jbyteArray adbPubkey,
         jobjectArray outStageAndDetail) {
     const adb::pairing::PairingResult result = RunPairingJni(env, host, port, pin, adbPubkey);
+    WriteStageAndDetail(env, outStageAndDetail, result.stage, result.detail);
+    if (result.code != 0) {
+        LogPairingFailure(result);
+    }
+    return static_cast<jint>(result.code);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_ultimate_messaging_privileged_AdbNativePairing_nativePairWithCertDetailed(
+        JNIEnv* env,
+        jobject /* thiz */,
+        jstring host,
+        jint port,
+        jstring pin,
+        jbyteArray adbPubkey,
+        jstring clientCertPem,
+        jstring clientKeyPem,
+        jobjectArray outStageAndDetail) {
+    const adb::pairing::PairingResult result = RunPairingJni(
+        env, host, port, pin, adbPubkey, clientCertPem, clientKeyPem
+    );
     WriteStageAndDetail(env, outStageAndDetail, result.stage, result.detail);
     if (result.code != 0) {
         LogPairingFailure(result);
