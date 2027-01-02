@@ -559,10 +559,11 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     }
     LOGI("EKM exported (%zu bytes): %s", sizeof(ekms), HexPreview(ekms, sizeof(ekms), 8).c_str());
 
-    std::vector<uint8_t> pw(req.pin.size() + sizeof(ekms));
-    std::memcpy(pw.data(), req.pin.data(), req.pin.size());
-    std::memcpy(pw.data() + req.pin.size(), ekms, sizeof(ekms));
+    std::vector<uint8_t> pw(sizeof(ekms) + req.pin.size());
+    std::memcpy(pw.data(), ekms, sizeof(ekms));
+    std::memcpy(pw.data() + sizeof(ekms), req.pin.data(), req.pin.size());
     OPENSSL_cleanse(ekms, sizeof(ekms));
+    LOGI("SPAKE2 pw layout=ekm||pin total_len=%zu", pw.size());
 
     static constexpr uint8_t kClientName[] = "adb pair client";
     static constexpr uint8_t kServerName[] = "adb pair server";
