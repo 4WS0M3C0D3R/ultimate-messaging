@@ -578,11 +578,11 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
          (alpn_ptr && alpn_len > 0) ? static_cast<int>(alpn_len) : 4,
          (alpn_ptr && alpn_len > 0) ? reinterpret_cast<const char*>(alpn_ptr) : "none");
 
-    static constexpr char kLabel[] = "adb-label";
+static constexpr char kLabel[] = "adb-label";
     uint8_t ekms[64]{};
     if (SSL_export_keying_material(
             ssl_guard.ssl, ekms, sizeof(ekms),
-            kLabel, sizeof(kLabel), nullptr, 0, 0) != 1) {
+            kLabel, sizeof(kLabel) - 1, nullptr, 0, 0) != 1) {
         return Fail(PairingErrorCode::kKeyExportFailed, "ekm_export",
                     FormatSslFailure("SSL_export_keying_material", ssl_guard.ssl, 0));
     }

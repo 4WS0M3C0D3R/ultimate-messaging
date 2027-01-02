@@ -81,16 +81,16 @@ PairingAuthCtx::PairingAuthCtx(Role role, const Data& pswd) : role_(role) {
         case Role::Client:
             spake_role = kClientRole;
             my_name = kClientName;
-            my_len = sizeof(kClientName);
+            my_len = sizeof(kClientName) - 1;
             their_name = kServerName;
-            their_len = sizeof(kServerName);
+            their_len = sizeof(kServerName) - 1;
             break;
         case Role::Server:
             spake_role = kServerRole;
             my_name = kServerName;
-            my_len = sizeof(kServerName);
+            my_len = sizeof(kServerName) - 1;
             their_name = kClientName;
-            their_len = sizeof(kClientName);
+            their_len = sizeof(kClientName) - 1;
             break;
     }
     spake2_ctx_.reset(SPAKE2_CTX_new(spake_role, my_name, my_len, their_name, their_len));
