@@ -546,9 +546,9 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     LOGI("TLS OK: proto=%s cipher=%s alpn=%.*s",
          SSL_get_version(ssl_guard.ssl),
          SSL_get_cipher_name(ssl_guard.ssl),
-         static_cast<int>(alpn_len),
-         alpn_ptr ? reinterpret_cast<const char*>(alpn_ptr) : "none");
-
+         (alpn_ptr && alpn_len > 0) ? static_cast<int>(alpn_len) : 4,
+         (alpn_ptr && alpn_len > 0) ? reinterpret_cast<const char*>(alpn_ptr) : "none");
+  
     static constexpr char kLabel[] = "adb-label";
     uint8_t ekms[64]{};
     if (SSL_export_keying_material(
@@ -559,9 +559,9 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     }
     LOGI("EKM exported (%zu bytes): %s", sizeof(ekms), HexPreview(ekms, sizeof(ekms), 8).c_str());
 
-    std::vector<uint8_t> pw(sizeof(ekms) + req.pin.size());
-    std::memcpy(pw.data(), ekms, sizeof(ekms));
-    std::memcpy(pw.data() + sizeof(ekms), req.pin.data(), req.pin.size());
+    std::vector<uint8_t> pw(req.pin.size() + sizeof(ekms));
+    std::memcpy(pw.data(), req.pin.data(), req.pin.size());
+    std::memcpy(pw.data() + req.pin.size(), ekms, sizeof(ekms));
     OPENSSL_cleanse(ekms, sizeof(ekms));
 
     static constexpr uint8_t kClientName[] = "adb pair client";
