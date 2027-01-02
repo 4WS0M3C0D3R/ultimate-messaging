@@ -18,6 +18,9 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#if defined(HAVE_BORINGSSL_SPAKE2) && HAVE_BORINGSSL_SPAKE2
+#include <openssl/spake2.h>
+#endif
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -644,10 +647,10 @@ PairingResult Fail(PairingErrorCode code, const char* stage, const std::string& 
 
 PairingResult RunSpake2Pairing(const PairingRequest& req) {
 #if defined(HAVE_BORINGSSL_SPAKE2) && HAVE_BORINGSSL_SPAKE2
-    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (HAVE_BORINGSSL_SPAKE2=1, custom EC path)",
+    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (HAVE_BORINGSSL_SPAKE2=1, native SPAKE2_CTX)",
          req.host.c_str(), req.port, req.pin.size(), req.adb_pubkey.size(), req.timeout_ms);
 #else
-    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (HAVE_BORINGSSL_SPAKE2=0, custom EC path)",
+    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (HAVE_BORINGSSL_SPAKE2=0, custom EC fallback)",
          req.host.c_str(), req.port, req.pin.size(), req.adb_pubkey.size(), req.timeout_ms);
 #endif
 
@@ -752,14 +755,32 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     std::memcpy(pw.data() + sizeof(ekms), req.pin.data(), req.pin.size());
     OPENSSL_cleanse(ekms, sizeof(ekms));
 
-    Spake2Session spake;
-    if (!InitSpake2Session(pw, &spake)) {
+#if !defined(HAVE_BORINGSSL_SPAKE2) || !HAVE_BORINGSSL_SPAKE2
+    OPENSSL_cleanse(pw.data(), pw.size());
+    return Fail(PairingErrorCode::kSpake2HeaderMissing, "spake2_ctx",
+                "BoringSSL SPAKE2 symbols unavailable; rebuild libcrypto.a with SPAKE2");
+#else
+    SPAKE2_CTX* ctx = SPAKE2_CTX_new(
+        spake2_role_alice,
+        reinterpret_cast<const uint8_t*>("adb"), 3,
+        reinterpret_cast<const uint8_t*>("adb-server"), 10);
+    if (!ctx) {
         OPENSSL_cleanse(pw.data(), pw.size());
-        return Fail(PairingErrorCode::kSpake2GenFailed, "spake2_gen", "PAKE message generation failed");
+        return Fail(PairingErrorCode::kSpake2CtxFailed, "spake2_ctx", "SPAKE2_CTX_new failed");
     }
+    uint8_t* our_msg_buf = nullptr;
+    size_t our_msg_len = 0;
+    if (!SPAKE2_generate_msg(ctx, &our_msg_buf, &our_msg_len, SPAKE2_MAX_MSG_SIZE, pw.data(), pw.size())) {
+        SPAKE2_CTX_free(ctx);
+        OPENSSL_cleanse(pw.data(), pw.size());
+        return Fail(PairingErrorCode::kSpake2GenFailed, "spake2_gen", "SPAKE2_generate_msg failed");
+    }
+    std::vector<uint8_t> our_msg(our_msg_buf, our_msg_buf + our_msg_len);
+    OPENSSL_free(our_msg_buf);
 
     io_err.clear();
-    if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, spake.our_msg, &io_err)) {
+    if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, our_msg, &io_err)) {
+        SPAKE2_CTX_free(ctx);
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kSendSpake2Failed, "spake2_send",
                     io_err.empty() ? "Failed sending PAKE message" : io_err);
@@ -780,10 +801,15 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     }
 
     std::array<uint8_t, 32> key{};
-    if (!FinishSpake2Session(&spake, peer_msg, &key)) {
+    size_t key_len = 0;
+    if (!SPAKE2_process_msg(ctx, key.data(), &key_len, key.size(), peer_msg.data(), peer_msg.size()) ||
+        key_len != key.size()) {
+        SPAKE2_CTX_free(ctx);
         OPENSSL_cleanse(pw.data(), pw.size());
-        return Fail(PairingErrorCode::kSpake2ProcessFailed, "spake2_process", "PAKE key derivation failed");
+        return Fail(PairingErrorCode::kSpake2ProcessFailed, "spake2_process", "SPAKE2_process_msg failed");
     }
+    SPAKE2_CTX_free(ctx);
+#endif
 
     PairingCipherState cipher;
     if (!InitPairingCipher(key.data(), key.size(), &cipher)) {

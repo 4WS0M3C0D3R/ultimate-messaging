@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: feature-privileged/src/main/cpp/third_party/boringssl
-          key: ${{ runner.os }}-bssl-spake2-v5-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
+          key: ${{ runner.os }}-bssl-spake2-v6-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
 
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
