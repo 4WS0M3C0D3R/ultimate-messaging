@@ -8,6 +8,7 @@
 #include <openssl/bio.h>
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
+#include <openssl/curve25519.h>
 #include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -18,8 +19,10 @@
 #include <openssl/sha.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
-#if defined(HAVE_BORINGSSL_SPAKE2) && HAVE_BORINGSSL_SPAKE2
+#if defined(__has_include)
+#if __has_include(<openssl/spake2.h>)
 #include <openssl/spake2.h>
+#endif
 #endif
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -464,179 +467,6 @@ bool OpenPairingPayload(
     return true;
 }
 
-[[maybe_unused]] bool DeriveBlindElement(
-    const EC_GROUP* group,
-    BN_CTX* bn_ctx,
-    const char* label,
-    EC_POINT* out_point) {
-    uint8_t digest[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const uint8_t*>(label), std::strlen(label), digest);
-
-    BIGNUM* scalar = BN_CTX_get(bn_ctx);
-    if (!scalar) return false;
-    BN_bin2bn(digest, sizeof(digest), scalar);
-    OPENSSL_cleanse(digest, sizeof(digest));
-
-    BIGNUM* order = BN_CTX_get(bn_ctx);
-    if (!order || !EC_GROUP_get_order(group, order, bn_ctx)) return false;
-    BN_mod(scalar, scalar, order, bn_ctx);
-    if (BN_is_zero(scalar)) BN_one(scalar);
-    return EC_POINT_mul(group, out_point, scalar, nullptr, nullptr, bn_ctx) == 1;
-}
-
-[[maybe_unused]] bool InitSpake2Session(const std::vector<uint8_t>& pw, Spake2Session* session) {
-    if (!session) return false;
-    session->Reset();
-
-    session->group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
-    session->bn_ctx = BN_CTX_new();
-    session->priv = BN_new();
-    session->w = BN_new();
-    if (!session->group || !session->bn_ctx || !session->priv || !session->w) {
-        LOGE("InitSpake2Session: allocation failed");
-        session->Reset();
-        return false;
-    }
-    session->n_elem = EC_POINT_new(session->group);
-    if (!session->n_elem) {
-        LOGE("InitSpake2Session: EC_POINT_new(n_elem) failed");
-        session->Reset();
-        return false;
-    }
-
-    BN_CTX_start(session->bn_ctx);
-    BIGNUM* order = BN_CTX_get(session->bn_ctx);
-    if (!order || !EC_GROUP_get_order(session->group, order, session->bn_ctx)) {
-        LOGE("InitSpake2Session: EC_GROUP_get_order failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    uint8_t pw_hash[SHA256_DIGEST_LENGTH];
-    SHA256(pw.data(), pw.size(), pw_hash);
-    BN_bin2bn(pw_hash, sizeof(pw_hash), session->w);
-    BN_mod(session->w, session->w, order, session->bn_ctx);
-    OPENSSL_cleanse(pw_hash, sizeof(pw_hash));
-
-    if (!BN_rand_range(session->priv, order)) {
-        LOGE("InitSpake2Session: BN_rand_range failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    EcPointGuard m_elem(session->group);
-    EcPointGuard share(session->group);
-    EcPointGuard w_m(session->group);
-    if (!m_elem.point || !share.point || !w_m.point) {
-        LOGE("InitSpake2Session: EC_POINT_new temp failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    if (!DeriveBlindElement(session->group, session->bn_ctx, "adb-spake2-m", m_elem.point) ||
-        !DeriveBlindElement(session->group, session->bn_ctx, "adb-spake2-n", session->n_elem)) {
-        LOGE("InitSpake2Session: DeriveBlindElement failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    if (!EC_POINT_mul(session->group, share.point, session->priv, nullptr, nullptr, session->bn_ctx) ||
-        !EC_POINT_mul(session->group, w_m.point, nullptr, m_elem.point, session->w, session->bn_ctx) ||
-        !EC_POINT_add(session->group, share.point, share.point, w_m.point, session->bn_ctx)) {
-        LOGE("InitSpake2Session: EC share math failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    const size_t msg_len = EC_POINT_point2oct(
-        session->group, share.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, session->bn_ctx);
-    if (msg_len == 0) {
-        LOGE("InitSpake2Session: EC_POINT_point2oct size=0");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-    session->our_msg.resize(msg_len);
-    if (EC_POINT_point2oct(
-            session->group, share.point, POINT_CONVERSION_UNCOMPRESSED,
-            session->our_msg.data(), msg_len, session->bn_ctx) == 0) {
-        LOGE("InitSpake2Session: EC_POINT_point2oct write failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    BN_CTX_end(session->bn_ctx);
-    LOGI("InitSpake2Session OK: our_msg_len=%zu", session->our_msg.size());
-    return true;
-}
-
-[[maybe_unused]] bool FinishSpake2Session(
-    Spake2Session* session,
-    const std::vector<uint8_t>& peer_msg,
-    std::array<uint8_t, 32>* out_key) {
-    if (!session || !session->group || !session->bn_ctx || !session->priv || !session->w ||
-        !session->n_elem || !out_key || peer_msg.empty()) {
-        LOGE("FinishSpake2Session: invalid state or empty peer_msg");
-        return false;
-    }
-
-    BN_CTX_start(session->bn_ctx);
-    EcPointGuard peer_share(session->group);
-    EcPointGuard w_n(session->group);
-    EcPointGuard shared_secret(session->group);
-    if (!peer_share.point || !w_n.point || !shared_secret.point) {
-        LOGE("FinishSpake2Session: EC_POINT_new failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    if (!EC_POINT_oct2point(
-            session->group, peer_share.point, peer_msg.data(), peer_msg.size(), session->bn_ctx)) {
-        LOGE("FinishSpake2Session: EC_POINT_oct2point failed (peer_msg_len=%zu)", peer_msg.size());
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    if (!EC_POINT_mul(session->group, w_n.point, nullptr, session->n_elem, session->w, session->bn_ctx) ||
-        !EC_POINT_invert(session->group, w_n.point, session->bn_ctx) ||
-        !EC_POINT_add(session->group, shared_secret.point, peer_share.point, w_n.point, session->bn_ctx) ||
-        !EC_POINT_mul(session->group, shared_secret.point, nullptr, shared_secret.point, session->priv, session->bn_ctx)) {
-        LOGE("FinishSpake2Session: EC shared secret math failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    const size_t secret_len = EC_POINT_point2oct(
-        session->group, shared_secret.point, POINT_CONVERSION_UNCOMPRESSED, nullptr, 0, session->bn_ctx);
-    std::vector<uint8_t> secret_bytes(secret_len);
-    if (secret_len == 0 ||
-        EC_POINT_point2oct(
-            session->group, shared_secret.point, POINT_CONVERSION_UNCOMPRESSED,
-            secret_bytes.data(), secret_len, session->bn_ctx) == 0) {
-        LOGE("FinishSpake2Session: EC_POINT_point2oct failed");
-        BN_CTX_end(session->bn_ctx);
-        session->Reset();
-        return false;
-    }
-
-    SHA256(secret_bytes.data(), secret_bytes.size(), out_key->data());
-    OPENSSL_cleanse(secret_bytes.data(), secret_bytes.size());
-
-    BN_CTX_end(session->bn_ctx);
-    session->Reset();
-    LOGI("FinishSpake2Session OK");
-    return true;
-}
-
 PairingResult Fail(PairingErrorCode code, const char* stage, const std::string& detail) {
     LOGE("Pairing FAIL: code=%d stage=%s detail=%s",
          static_cast<int>(code), stage, detail.c_str());
@@ -646,13 +476,14 @@ PairingResult Fail(PairingErrorCode code, const char* stage, const std::string& 
 } // namespace
 
 PairingResult RunSpake2Pairing(const PairingRequest& req) {
-#if defined(HAVE_BORINGSSL_SPAKE2) && HAVE_BORINGSSL_SPAKE2
-    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (HAVE_BORINGSSL_SPAKE2=1, native SPAKE2_CTX)",
-         req.host.c_str(), req.port, req.pin.size(), req.adb_pubkey.size(), req.timeout_ms);
-#else
-    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (HAVE_BORINGSSL_SPAKE2=0, custom EC fallback)",
-         req.host.c_str(), req.port, req.pin.size(), req.adb_pubkey.size(), req.timeout_ms);
+#if defined(HAVE_BORINGSSL_SPAKE2) && (HAVE_BORINGSSL_SPAKE2 == 0)
+    LOGE("Pairing FAIL: HAVE_BORINGSSL_SPAKE2=0 forced by build system");
+    return Fail(PairingErrorCode::kSpake2HeaderMissing, "spake2_ctx",
+                "HAVE_BORINGSSL_SPAKE2=0; remove -DHAVE_BORINGSSL_SPAKE2=0 to use BoringSSL SPAKE2 from curve25519.h");
 #endif
+
+    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (native SPAKE2_CTX via curve25519.h)",
+         req.host.c_str(), req.port, req.pin.size(), req.adb_pubkey.size(), req.timeout_ms);
 
     if (req.pin.size() != 6) {
         return Fail(PairingErrorCode::kInvalidPin, "validate_pin", "Invalid PIN length");
@@ -755,28 +586,26 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     std::memcpy(pw.data() + sizeof(ekms), req.pin.data(), req.pin.size());
     OPENSSL_cleanse(ekms, sizeof(ekms));
 
-#if !defined(HAVE_BORINGSSL_SPAKE2) || !HAVE_BORINGSSL_SPAKE2
-    OPENSSL_cleanse(pw.data(), pw.size());
-    return Fail(PairingErrorCode::kSpake2HeaderMissing, "spake2_ctx",
-                "BoringSSL SPAKE2 symbols unavailable; rebuild libcrypto.a with SPAKE2");
-#else
+    static constexpr uint8_t kClientName[] = "adb pair client";
+    static constexpr uint8_t kServerName[] = "adb pair server";
     SPAKE2_CTX* ctx = SPAKE2_CTX_new(
         spake2_role_alice,
-        reinterpret_cast<const uint8_t*>("adb"), 3,
-        reinterpret_cast<const uint8_t*>("adb-server"), 10);
+        kClientName, sizeof(kClientName) - 1,
+        kServerName, sizeof(kServerName) - 1);
     if (!ctx) {
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kSpake2CtxFailed, "spake2_ctx", "SPAKE2_CTX_new failed");
     }
-    uint8_t* our_msg_buf = nullptr;
+
+    uint8_t our_msg_buf[SPAKE2_MAX_MSG_SIZE]{};
     size_t our_msg_len = 0;
-    if (!SPAKE2_generate_msg(ctx, &our_msg_buf, &our_msg_len, SPAKE2_MAX_MSG_SIZE, pw.data(), pw.size())) {
+    if (!SPAKE2_generate_msg(ctx, our_msg_buf, &our_msg_len, sizeof(our_msg_buf), pw.data(), pw.size())) {
         SPAKE2_CTX_free(ctx);
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kSpake2GenFailed, "spake2_gen", "SPAKE2_generate_msg failed");
     }
     std::vector<uint8_t> our_msg(our_msg_buf, our_msg_buf + our_msg_len);
-    OPENSSL_free(our_msg_buf);
+    OPENSSL_cleanse(our_msg_buf, sizeof(our_msg_buf));
 
     io_err.clear();
     if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, our_msg, &io_err)) {
@@ -802,10 +631,10 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
                     "Unexpected peer packet type: " + std::to_string(peer_type));
     }
 
-    std::array<uint8_t, 32> key{};
+    std::array<uint8_t, SPAKE2_MAX_KEY_SIZE> key{};
     size_t key_len = 0;
     if (!SPAKE2_process_msg(ctx, key.data(), &key_len, key.size(), peer_msg.data(), peer_msg.size()) ||
-        key_len != key.size()) {
+        key_len == 0) {
         SPAKE2_CTX_free(ctx);
         OPENSSL_cleanse(key.data(), key.size());
         OPENSSL_cleanse(pw.data(), pw.size());
@@ -814,7 +643,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     SPAKE2_CTX_free(ctx);
 
     PairingCipherState cipher;
-    if (!InitPairingCipher(key.data(), key.size(), &cipher)) {
+    if (!InitPairingCipher(key.data(), key_len, &cipher)) {
         OPENSSL_cleanse(key.data(), key.size());
         OPENSSL_cleanse(pw.data(), pw.size());
         return Fail(PairingErrorCode::kAeadFailed, "hkdf_derive", "HKDF-SHA256 AEAD key derivation failed");
@@ -861,7 +690,6 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     OPENSSL_cleanse(reply_plain.data(), reply_plain.size());
     OPENSSL_cleanse(pw.data(), pw.size());
     return PairingResult{static_cast<int32_t>(PairingErrorCode::kOk), "ok", "OK"};
-#endif
 }
 
 } // namespace adb::pairing

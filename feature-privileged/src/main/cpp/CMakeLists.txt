@@ -4,6 +4,7 @@ project(adb_pairing LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(CheckSymbolExists)
 find_library(log-lib log)
 
 set(BORINGSSL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/boringssl")
@@ -30,11 +31,28 @@ add_library(adb_pairing SHARED
     pairing_client.cpp
 )
 
+set(SPAKE2_HEADER "")
 if(EXISTS "${BORINGSSL_INCLUDE_DIR}/openssl/spake2.h")
-    target_compile_definitions(adb_pairing PRIVATE HAVE_BORINGSSL_SPAKE2=1)
-else()
-    target_compile_definitions(adb_pairing PRIVATE HAVE_BORINGSSL_SPAKE2=0)
+    set(SPAKE2_HEADER "openssl/spake2.h")
+elseif(EXISTS "${BORINGSSL_INCLUDE_DIR}/openssl/curve25519.h")
+    set(SPAKE2_HEADER "openssl/curve25519.h")
 endif()
+
+set(HAVE_SPAKE2_SYMBOL 0)
+if(SPAKE2_HEADER)
+    set(CMAKE_REQUIRED_INCLUDES "${BORINGSSL_INCLUDE_DIR}")
+    set(CMAKE_REQUIRED_LIBRARIES "${BORINGSSL_ABI_DIR}/libcrypto.a")
+    check_symbol_exists(SPAKE2_CTX_new "${SPAKE2_HEADER}" BORINGSSL_HAS_SPAKE2_CTX_NEW)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if(BORINGSSL_HAS_SPAKE2_CTX_NEW)
+        set(HAVE_SPAKE2_SYMBOL 1)
+    endif()
+endif()
+
+target_compile_definitions(adb_pairing PRIVATE
+    HAVE_BORINGSSL_SPAKE2=${HAVE_SPAKE2_SYMBOL}
+)
 
 target_include_directories(adb_pairing PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
