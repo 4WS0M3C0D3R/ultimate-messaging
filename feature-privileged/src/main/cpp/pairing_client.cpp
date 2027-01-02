@@ -96,6 +96,18 @@ const char* SslErrName(int ssl_err) {
     }
 }
 
+void DrainCryptoErrors(const char* context) {
+    int count = 0;
+    while (unsigned long err = ERR_get_error()) {
+        char err_buf[256]{};
+        ERR_error_string_n(err, err_buf, sizeof(err_buf));
+        LOGE("%s ERR[%d]: 0x%lx %s", context, count++, err, err_buf);
+    }
+    if (count == 0) {
+        LOGE("%s ERR: (error queue empty)", context);
+    }
+}
+
 std::string FormatSslFailure(const char* op, SSL* ssl, int ret) {
     const int ssl_err = SSL_get_error(ssl, ret);
     const int saved_errno = errno;
@@ -389,7 +401,7 @@ bool SealPairingPayload(
     const EVP_AEAD* aead = EVP_aead_aes_128_gcm();
     EVP_AEAD_CTX ctx;
     if (!EVP_AEAD_CTX_init(&ctx, aead, cipher->key, sizeof(cipher->key), EVP_AEAD_DEFAULT_TAG_LENGTH, nullptr)) {
-        LOGE("EVP_AEAD_CTX_init (seal) failed");
+        DrainCryptoErrors("EVP_AEAD_CTX_init(seal)");
         return false;
     }
     uint8_t nonce[kAeadNonceLen];
@@ -401,7 +413,9 @@ bool SealPairingPayload(
         nonce, sizeof(nonce), plain.data(), plain.size(), nullptr, 0);
     EVP_AEAD_CTX_cleanup(&ctx);
     if (!ok) {
-        LOGE("EVP_AEAD_CTX_seal failed (tx_seq=%llu)", static_cast<unsigned long long>(cipher->tx_seq));
+        LOGE("EVP_AEAD_CTX_seal failed (tx_seq=%llu plain_len=%zu)",
+             static_cast<unsigned long long>(cipher->tx_seq), plain.size());
+        DrainCryptoErrors("EVP_AEAD_CTX_seal");
         return false;
     }
     cipher->tx_seq++;
@@ -420,7 +434,7 @@ bool OpenPairingPayload(
     const EVP_AEAD* aead = EVP_aead_aes_128_gcm();
     EVP_AEAD_CTX ctx;
     if (!EVP_AEAD_CTX_init(&ctx, aead, cipher->key, sizeof(cipher->key), EVP_AEAD_DEFAULT_TAG_LENGTH, nullptr)) {
-        LOGE("EVP_AEAD_CTX_init (open) failed");
+        DrainCryptoErrors("EVP_AEAD_CTX_init(open)");
         return false;
     }
     uint8_t nonce[kAeadNonceLen];
@@ -432,12 +446,14 @@ bool OpenPairingPayload(
         nonce, sizeof(nonce), wire.data(), wire.size(), nullptr, 0);
     EVP_AEAD_CTX_cleanup(&ctx);
     if (!ok) {
-        unsigned long err = ERR_peek_last_error();
-        char err_buf[256]{};
-        if (err != 0) ERR_error_string_n(err, err_buf, sizeof(err_buf));
-        ERR_clear_error();
-        LOGE("EVP_AEAD_CTX_open failed (rx_seq=%llu wire_len=%zu err=0x%lx %s)",
-             static_cast<unsigned long long>(cipher->rx_seq), wire.size(), err, err_buf);
+        LOGE("EVP_AEAD_CTX_open failed (tx_seq=%llu rx_seq=%llu wire_len=%zu ct_len=%zu head=%s tail=%s)",
+             static_cast<unsigned long long>(cipher->tx_seq),
+             static_cast<unsigned long long>(cipher->rx_seq),
+             wire.size(),
+             wire.size() - kAeadTagLen,
+             HexPreview(wire.data(), wire.size(), 16).c_str(),
+             HexPreview(wire.data() + wire.size() - kAeadTagLen, kAeadTagLen, 16).c_str());
+        DrainCryptoErrors("EVP_AEAD_CTX_open");
         return false;
     }
     cipher->rx_seq++;
@@ -548,7 +564,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
          SSL_get_cipher_name(ssl_guard.ssl),
          (alpn_ptr && alpn_len > 0) ? static_cast<int>(alpn_len) : 4,
          (alpn_ptr && alpn_len > 0) ? reinterpret_cast<const char*>(alpn_ptr) : "none");
-  
+
     static constexpr char kLabel[] = "adb-label";
     uint8_t ekms[64]{};
     if (SSL_export_keying_material(
