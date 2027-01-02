@@ -458,8 +458,12 @@ bool OpenPairingPayload(
         nonce, sizeof(nonce), wire.data(), wire.size(), nullptr, 0);
     EVP_AEAD_CTX_cleanup(&ctx);
     if (!ok) {
-        LOGE("EVP_AEAD_CTX_open failed (rx_seq=%llu wire_len=%zu)",
-             static_cast<unsigned long long>(cipher->rx_seq), wire.size());
+        unsigned long err = ERR_peek_last_error();
+        char err_buf[256]{};
+        if (err != 0) ERR_error_string_n(err, err_buf, sizeof(err_buf));
+        ERR_clear_error();
+        LOGE("EVP_AEAD_CTX_open failed (rx_seq=%llu wire_len=%zu err=0x%lx %s)",
+             static_cast<unsigned long long>(cipher->rx_seq), wire.size(), err, err_buf);
         return false;
     }
     cipher->rx_seq++;
