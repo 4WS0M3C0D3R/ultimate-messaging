@@ -136,6 +136,26 @@ jobs:
             }
           done
 
+      - name: Check BoringSSL SPAKE2 symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          LLVM_NM=$(find "$NDK_DIR/toolchains/llvm/prebuilt" -name "llvm-nm" -type f | head -n 1)
+          ROOT="feature-privileged/src/main/cpp/third_party/boringssl"
+          HEADER="$ROOT/include/openssl/spake2.h"
+
+          echo "spake2.h exists: $(test -f "$HEADER" && echo yes || echo no)"
+          for ABI in arm64-v8a armeabi-v7a; do
+            ARCHIVE="$ROOT/$ABI/libcrypto.a"
+            echo "=== $ABI ==="
+            if [ -f "$ARCHIVE" ]; then
+              "$LLVM_NM" -g --defined-only "$ARCHIVE" | grep -E "SPAKE2_|spake2_" || echo "NO_SPAKE2_SYMBOLS"
+            else
+              echo "MISSING_ARCHIVE: $ARCHIVE"
+            fi
+          done
+
       - name: Decode signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
