@@ -52,16 +52,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ls -la feature-privileged/src/main/cpp/
-          test -f feature-privileged/src/main/cpp/adb_pairing_jni.cpp
-          test -f feature-privileged/src/main/cpp/pairing_client.cpp
+          CPP_DIR="feature-privileged/src/main/cpp"
+          AOSP_DIR="$CPP_DIR/third_party/aosp_pairing_auth"
+          ls -la "$CPP_DIR"
+          test -f "$CPP_DIR/adb_pairing_jni.cpp"
+          test -f "$CPP_DIR/pairing_client.cpp"
+          test -f "$AOSP_DIR/src/pairing_auth.cpp"
+          test -f "$AOSP_DIR/src/aes_128_gcm.cpp"
+          test -f "$AOSP_DIR/include/adb/pairing/pairing_auth.h"
+          test -f "$AOSP_DIR/include/adb/pairing/aes_128_gcm.h"
+          test -f "$AOSP_DIR/include/android-base/logging.h"
+          test -f "$AOSP_DIR/include/android-base/endian.h"
 
       - name: Cache BoringSSL
         id: bssl-cache
         uses: actions/cache@v4
         with:
           path: feature-privileged/src/main/cpp/third_party/boringssl
-          key: ${{ runner.os }}-bssl-spake2-v6-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', '.github/workflows/build.yml') }}
+          key: ${{ runner.os }}-bssl-spake2-v7-${{ hashFiles('feature-privileged/src/main/cpp/CMakeLists.txt', 'feature-privileged/src/main/cpp/third_party/aosp_pairing_auth/**', '.github/workflows/build.yml') }}
 
       - name: Build BoringSSL for Android ABIs
         if: steps.bssl-cache.outputs.cache-hit != 'true'
@@ -211,7 +219,7 @@ jobs:
             echo "Gradle attempt $attempt failed (likely Maven Central 429); retrying in ${sleep_sec}s..."
             sleep "$sleep_sec"
           done
-          
+
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:

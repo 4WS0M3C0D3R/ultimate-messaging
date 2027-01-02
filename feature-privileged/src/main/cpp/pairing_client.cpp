@@ -24,6 +24,9 @@
 #include <openssl/spake2.h>
 #endif
 #endif
+#if defined(HAVE_AOSP_PAIRING_AUTH) && (HAVE_AOSP_PAIRING_AUTH == 1)
+#include "adb/pairing/pairing_auth.h"
+#endif
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -158,6 +161,7 @@ struct SslGuard {
     SslGuard& operator=(const SslGuard&) = delete;
 };
 
+#if !defined(HAVE_AOSP_PAIRING_AUTH) || (HAVE_AOSP_PAIRING_AUTH == 0)
 struct PairingCipherState {
     uint8_t key[16]{};
     uint64_t tx_seq = 0;
@@ -165,6 +169,7 @@ struct PairingCipherState {
 
     ~PairingCipherState() { OPENSSL_cleanse(key, sizeof(key)); }
 };
+#endif
 
 void ApplySocketTimeout(int fd, int timeout_ms) {
     if (fd < 0 || timeout_ms <= 0) return;
@@ -376,6 +381,7 @@ bool ValidatePeerInfoProto(const std::vector<uint8_t>& plain) {
     return saw_data_field;
 }
 
+#if !defined(HAVE_AOSP_PAIRING_AUTH) || (HAVE_AOSP_PAIRING_AUTH == 0)
 void BuildCounterNonce(uint64_t seq, uint8_t out_nonce[kAeadNonceLen]) {
     std::memset(out_nonce, 0, kAeadNonceLen);
     for (size_t i = 0; i < sizeof(seq) && i < kAeadNonceLen; ++i) {
@@ -460,6 +466,7 @@ bool OpenPairingPayload(
     out_plain->resize(out_len);
     return true;
 }
+#endif
 
 PairingResult Fail(PairingErrorCode code, const char* stage, const std::string& detail) {
     LOGE("Pairing FAIL: code=%d stage=%s detail=%s",
@@ -476,8 +483,14 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
                 "HAVE_BORINGSSL_SPAKE2=0; remove -DHAVE_BORINGSSL_SPAKE2=0 to use BoringSSL SPAKE2 from curve25519.h");
 #endif
 
-    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (native SPAKE2_CTX via curve25519.h)",
-         req.host.c_str(), req.port, req.pin.size(), req.adb_pubkey.size(), req.timeout_ms);
+    LOGI("START pairing %s:%u pinLen=%zu pubkeyLen=%zu timeoutMs=%d (aosp_pairing_auth=%d)",
+         req.host.c_str(), req.port, req.pin.size(), req.adb_pubkey.size(), req.timeout_ms,
+#if defined(HAVE_AOSP_PAIRING_AUTH) && (HAVE_AOSP_PAIRING_AUTH == 1)
+         1
+#else
+         0
+#endif
+    );
 
     if (req.pin.size() != 6) {
         return Fail(PairingErrorCode::kInvalidPin, "validate_pin", "Invalid PIN length");
@@ -569,7 +582,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     uint8_t ekms[64]{};
     if (SSL_export_keying_material(
             ssl_guard.ssl, ekms, sizeof(ekms),
-            kLabel, sizeof(kLabel) - 1, nullptr, 0, 0) != 1) {
+            kLabel, sizeof(kLabel), nullptr, 0, 0) != 1) {
         return Fail(PairingErrorCode::kKeyExportFailed, "ekm_export",
                     FormatSslFailure("SSL_export_keying_material", ssl_guard.ssl, 0));
     }
@@ -581,6 +594,97 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     OPENSSL_cleanse(ekms, sizeof(ekms));
     LOGI("SPAKE2 pw layout=ekm||pin total_len=%zu", pw.size());
 
+#if defined(HAVE_AOSP_PAIRING_AUTH) && (HAVE_AOSP_PAIRING_AUTH == 1)
+    PairingAuthCtx* auth_ctx = pairing_auth_client_new(pw.data(), pw.size());
+    OPENSSL_cleanse(pw.data(), pw.size());
+    if (!auth_ctx) {
+        return Fail(PairingErrorCode::kSpake2CtxFailed, "spake2_ctx", "pairing_auth_client_new failed");
+    }
+
+    const size_t msg_len = pairing_auth_msg_size(auth_ctx);
+    std::vector<uint8_t> our_msg(msg_len);
+    pairing_auth_get_spake2_msg(auth_ctx, our_msg.data());
+
+    io_err.clear();
+    if (!SendPairingPacket(ssl_guard.ssl, kMsgSpake2Msg, our_msg, &io_err)) {
+        pairing_auth_destroy(auth_ctx);
+        return Fail(PairingErrorCode::kSendSpake2Failed, "spake2_send",
+                    io_err.empty() ? "Failed sending PAKE message" : io_err);
+    }
+
+    uint8_t peer_type = 0;
+    std::vector<uint8_t> peer_msg;
+    io_err.clear();
+    if (!RecvPairingPacket(ssl_guard.ssl, &peer_type, &peer_msg, &io_err)) {
+        pairing_auth_destroy(auth_ctx);
+        return Fail(PairingErrorCode::kRecvSpake2Failed, "spake2_recv",
+                    io_err.empty() ? "Failed receiving PAKE reply" : io_err);
+    }
+    if (peer_type != kMsgSpake2Msg) {
+        pairing_auth_destroy(auth_ctx);
+        return Fail(PairingErrorCode::kRecvSpake2Failed, "spake2_recv",
+                    "Unexpected peer packet type: " + std::to_string(peer_type));
+    }
+
+    if (!pairing_auth_init_cipher(auth_ctx, peer_msg.data(), peer_msg.size())) {
+        pairing_auth_destroy(auth_ctx);
+        return Fail(PairingErrorCode::kSpake2ProcessFailed, "spake2_process", "pairing_auth_init_cipher failed");
+    }
+
+    const std::vector<uint8_t> plain_peer_info = EncodePeerInfoProto(req.adb_pubkey);
+    std::vector<uint8_t> encrypted_peer_info(pairing_auth_safe_encrypted_size(auth_ctx, plain_peer_info.size()));
+    size_t enc_len = 0;
+    if (!pairing_auth_encrypt(auth_ctx, plain_peer_info.data(), plain_peer_info.size(),
+                              encrypted_peer_info.data(), &enc_len)) {
+        pairing_auth_destroy(auth_ctx);
+        DrainCryptoErrors("pairing_auth_encrypt");
+        return Fail(PairingErrorCode::kAeadFailed, "peer_info_encrypt", "AEAD encryption of PeerInfo failed");
+    }
+    encrypted_peer_info.resize(enc_len);
+
+    io_err.clear();
+    if (!SendPairingPacket(ssl_guard.ssl, kMsgPeerInfo, encrypted_peer_info, &io_err)) {
+        pairing_auth_destroy(auth_ctx);
+        return Fail(PairingErrorCode::kSendPeerInfoFailed, "peer_info_send",
+                    io_err.empty() ? "Failed sending PeerInfo" : io_err);
+    }
+
+    uint8_t reply_type = 0;
+    std::vector<uint8_t> reply_wire;
+    io_err.clear();
+    if (!RecvPairingPacket(ssl_guard.ssl, &reply_type, &reply_wire, &io_err)) {
+        pairing_auth_destroy(auth_ctx);
+        return Fail(PairingErrorCode::kRecvPeerInfoFailed, "peer_info_recv",
+                    io_err.empty() ? "Failed receiving PeerInfo reply" : io_err);
+    }
+    if (reply_type != kMsgPeerInfo) {
+        pairing_auth_destroy(auth_ctx);
+        return Fail(PairingErrorCode::kRecvPeerInfoFailed, "peer_info_recv",
+                    "Unexpected PeerInfo reply type: " + std::to_string(reply_type));
+    }
+
+    std::vector<uint8_t> reply_plain(pairing_auth_safe_decrypted_size(auth_ctx, reply_wire.data(), reply_wire.size()));
+    size_t dec_len = 0;
+    if (!pairing_auth_decrypt(auth_ctx, reply_wire.data(), reply_wire.size(),
+                              reply_plain.data(), &dec_len)) {
+        pairing_auth_destroy(auth_ctx);
+        DrainCryptoErrors("pairing_auth_decrypt");
+        return Fail(PairingErrorCode::kAeadFailed, "peer_info_decrypt",
+                    "PeerInfo AEAD decrypt failed");
+    }
+    reply_plain.resize(dec_len);
+    pairing_auth_destroy(auth_ctx);
+
+    if (!ValidatePeerInfoProto(reply_plain)) {
+        OPENSSL_cleanse(reply_plain.data(), reply_plain.size());
+        return Fail(PairingErrorCode::kAeadFailed, "peer_info_decrypt",
+                    "PeerInfo protobuf validation failed");
+    }
+
+    LOGI("AOSP pairing_auth PAKE + AEAD PeerInfo exchange completed for %s:%u", req.host.c_str(), req.port);
+    OPENSSL_cleanse(reply_plain.data(), reply_plain.size());
+    return PairingResult{static_cast<int32_t>(PairingErrorCode::kOk), "ok", "OK"};
+#else
     static constexpr uint8_t kClientName[] = "adb pair client";
     static constexpr uint8_t kServerName[] = "adb pair server";
     SPAKE2_CTX* ctx = SPAKE2_CTX_new(
@@ -686,6 +790,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
     OPENSSL_cleanse(reply_plain.data(), reply_plain.size());
     OPENSSL_cleanse(pw.data(), pw.size());
     return PairingResult{static_cast<int32_t>(PairingErrorCode::kOk), "ok", "OK"};
+#endif
 }
 
 } // namespace adb::pairing
