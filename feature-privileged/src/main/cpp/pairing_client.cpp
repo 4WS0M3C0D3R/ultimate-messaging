@@ -146,37 +146,6 @@ struct SslGuard {
     SslGuard& operator=(const SslGuard&) = delete;
 };
 
-struct EcPointGuard {
-    const EC_GROUP* group = nullptr;
-    EC_POINT* point = nullptr;
-    explicit EcPointGuard(const EC_GROUP* g) : group(g), point(g ? EC_POINT_new(g) : nullptr) {}
-    ~EcPointGuard() {
-        if (point) EC_POINT_free(point);
-    }
-    EcPointGuard(const EcPointGuard&) = delete;
-    EcPointGuard& operator=(const EcPointGuard&) = delete;
-};
-
-struct Spake2Session {
-    EC_GROUP* group = nullptr;
-    BN_CTX* bn_ctx = nullptr;
-    BIGNUM* priv = nullptr;
-    BIGNUM* w = nullptr;
-    EC_POINT* n_elem = nullptr;
-    std::vector<uint8_t> our_msg;
-
-    ~Spake2Session() { Reset(); }
-
-    void Reset() {
-        if (n_elem) { EC_POINT_free(n_elem); n_elem = nullptr; }
-        if (w) { BN_clear_free(w); w = nullptr; }
-        if (priv) { BN_clear_free(priv); priv = nullptr; }
-        if (bn_ctx) { BN_CTX_free(bn_ctx); bn_ctx = nullptr; }
-        if (group) { EC_GROUP_free(group); group = nullptr; }
-        our_msg.clear();
-    }
-};
-
 struct PairingCipherState {
     uint8_t key[16]{};
     uint64_t tx_seq = 0;
@@ -316,8 +285,12 @@ bool RecvPairingPacket(
     out_payload->resize(payload_len);
     if (payload_len > 0 && !ReadExact(ssl, out_payload->data(), payload_len, out_err)) return false;
 
-    LOGI("RX payload: type=%u len=%u preview=%s",
-         *out_type, payload_len, HexPreview(out_payload->data(), out_payload->size(), 32).c_str());
+    LOGI("RX payload: type=%u len=%u preview=%s tail=%s",
+         *out_type, payload_len,
+         HexPreview(out_payload->data(), out_payload->size(), 32).c_str(),
+         payload_len >= 16
+             ? HexPreview(out_payload->data() + payload_len - 16, 16, 16).c_str()
+             : "");
     return true;
 }
 
@@ -404,7 +377,8 @@ bool InitPairingCipher(const uint8_t* spake_key, size_t spake_key_len, PairingCi
         out->key, sizeof(out->key), EVP_sha256(),
         spake_key, spake_key_len, nullptr, 0,
         kHkdfInfo, sizeof(kHkdfInfo) - 1);
-    LOGI("InitPairingCipher HKDF ok=%d (spake_key_len=%zu)", ok, spake_key_len);
+    LOGI("InitPairingCipher HKDF ok=%d (spake_key_len=%zu key=%s)",
+         ok, spake_key_len, HexPreview(out->key, sizeof(out->key), 8).c_str());
     return ok == 1;
 }
 
@@ -645,6 +619,7 @@ PairingResult RunSpake2Pairing(const PairingRequest& req) {
         return Fail(PairingErrorCode::kSpake2ProcessFailed, "spake2_process", "SPAKE2_process_msg failed");
     }
     SPAKE2_CTX_free(ctx);
+    LOGI("SPAKE2_process_msg OK: key_len=%zu", key_len);
 
     PairingCipherState cipher;
     if (!InitPairingCipher(key.data(), key_len, &cipher)) {
